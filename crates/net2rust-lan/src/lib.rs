@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 //! `net2rust-lan` — 11 LAN diagnostics, scanning, Wake-on-LAN, NetBIOS, SMB, DNS/OUI,
 //! and download benchmark tools plus 2 policy-gated mutating actions.
 

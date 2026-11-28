@@ -122,6 +122,7 @@ impl PingBackend for LivePingBackend {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod win32_icmp {
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};

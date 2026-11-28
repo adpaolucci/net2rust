@@ -5,6 +5,7 @@ pub mod etw_ndis;
 pub mod fixtures;
 pub mod pcap;
 pub mod pcapng;
+#[allow(unsafe_code)]
 pub mod wpcap;
 
 use std::path::Path;

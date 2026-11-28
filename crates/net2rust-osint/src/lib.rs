@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 //! 10 WHOIS/RDAP, offline GeoIP/OUI, DNS, hosting, and Windows DNS/network profile tools for `net2rust`.
 
 pub mod actions;

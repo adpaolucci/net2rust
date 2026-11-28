@@ -159,6 +159,7 @@ impl OpenFilesBackend for LiveWin32SmbBackend {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod win32_smb {
     use std::ffi::c_void;
     use std::ptr;

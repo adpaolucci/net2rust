@@ -104,6 +104,7 @@ impl ArpBackend for LiveWin32ArpBackend {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod win32_arp {
     use std::ffi::c_void;
     use std::mem::size_of;

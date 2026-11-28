@@ -1,3 +1,5 @@
+#![deny(unsafe_code)]
+
 //! `net2rust-capture` — 11 zero-driver NDIS ETW, optional Npcap, and offline PCAP/PCAPNG/ETL
 //! packet capture & protocol analyzer `TableProvider`s (R4 credential-free).
 

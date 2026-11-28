@@ -227,6 +227,7 @@ pub fn parse_synthetic_etl(data: &[u8]) -> NetResult<Vec<CapturedPacket>> {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod win_etw {
     use std::ffi::c_void;
     use std::path::Path;

@@ -247,6 +247,7 @@ pub fn default_offline_profiles() -> Vec<NetProfileRecord> {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod win32_backend {
     use std::collections::{BTreeMap, HashMap};
     use std::io::ErrorKind;

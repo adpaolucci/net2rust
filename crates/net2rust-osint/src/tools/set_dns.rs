@@ -283,6 +283,7 @@ pub fn default_offline_interfaces() -> Vec<DnsInterfaceRecord> {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod win32_backend {
     use std::io::ErrorKind;
     use std::mem::size_of;

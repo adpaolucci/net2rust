@@ -64,6 +64,7 @@ impl DnsBackend for LiveWinSockDnsBackend {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod win32_dns {
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};

@@ -1,7 +1,10 @@
+#![deny(unsafe_code)]
+
 pub mod actions;
 pub mod diff;
 pub mod etw_decode;
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod etw_net;
 pub mod model;
 pub mod offline;
@@ -9,10 +12,13 @@ pub mod oui;
 pub mod providers;
 pub mod schema;
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod win32_dns;
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod win32_iphelper;
 #[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod win32_proc;
 
 use std::sync::Arc;
