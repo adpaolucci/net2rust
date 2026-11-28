@@ -34,7 +34,7 @@ Ready-to-submit **WinGet** & **Homebrew** manifests live in [`packaging/`](packa
 
 ```text
 net2rust/
-├── Cargo.toml                  # 11-crate workspace (Edition 2024, MSRV 1.88, Apache-2.0)
+├── Cargo.toml                  # 11-crate workspace (Edition 2024, MSRV 1.89, Apache-2.0)
 ├── deny.toml                   # cargo-deny v2 supply-chain & license policy
 ├── mcp.json                    # Standard MCP client manifest (`net2rust-mcp`)
 ├── smithery.yaml               # Smithery tool catalog (68 endpoints)
