@@ -2,7 +2,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use guap_mcp::{ActionCommand, ActionRiskLevel, McpToolError};
+use guap_mcp::{ActionCommand, ActionRiskLevel, McpToolError, RollbackSnapshot, RollbackStore};
 use guap_table::{
     CellValue, ColumnDef, ColumnType, Row, SortDirection, TableData, TableError, TableProvider, TableQuery,
     TableSchema, apply_query,
@@ -203,18 +203,29 @@ impl TableProvider for WolInventoryProvider {
 pub struct WolSendAction {
     ctx: NetContext,
     transport: Option<Arc<dyn WolTransport>>,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl WolSendAction {
     pub fn new(ctx: NetContext) -> Self {
-        Self { ctx, transport: None }
+        Self {
+            ctx,
+            transport: None,
+            rollback_store: Arc::new(RollbackStore::in_memory()),
+        }
     }
 
     pub fn with_transport(ctx: NetContext, transport: Arc<dyn WolTransport>) -> Self {
         Self {
             ctx,
             transport: Some(transport),
+            rollback_store: Arc::new(RollbackStore::in_memory()),
         }
+    }
+
+    pub fn with_rollback_store(mut self, store: Arc<RollbackStore>) -> Self {
+        self.rollback_store = store;
+        self
     }
 }
 
@@ -333,6 +344,18 @@ impl ActionCommand for WolSendAction {
         let packet = build_magic_packet(mac);
         let packet_hex = encode_hex_lower(&packet);
         let target = SocketAddr::new(broadcast_ip, port);
+        let snapshot = RollbackSnapshot::non_restorable(
+            "lan.wol.send",
+            format!("{}@{target}", mac.to_colon_string()),
+            json!({
+                "mac": mac.to_colon_string(),
+                "target": target.to_string(),
+                "port": port,
+                "repeat_count": repeat_count,
+                "packet_bytes": MAGIC_PACKET_LEN,
+            }),
+            "Wake-on-LAN UDP magic packet transmission cannot be recalled; sleep or shut down the target host manually if awakened unintentionally.",
+        );
 
         if dry_run {
             return Ok(json!({
@@ -346,6 +369,7 @@ impl ActionCommand for WolSendAction {
                 "repeat_count": repeat_count,
                 "packet_bytes": MAGIC_PACKET_LEN,
                 "packet_hex": packet_hex,
+                "rollback_snapshot": snapshot,
             }));
         }
 
@@ -355,6 +379,7 @@ impl ActionCommand for WolSendAction {
                     .send_magic_packet(target, &packet)
                     .map_err(McpToolError::from)?;
             }
+            let recorded = self.rollback_store.record(snapshot)?;
             return Ok(json!({
                 "command": "lan.wol.send",
                 "dry_run": false,
@@ -366,10 +391,12 @@ impl ActionCommand for WolSendAction {
                 "repeat_count": repeat_count,
                 "packet_bytes": MAGIC_PACKET_LEN,
                 "packet_hex": packet_hex,
+                "rollback_snapshot": recorded,
             }));
         }
 
         if self.ctx.is_offline() {
+            let recorded = self.rollback_store.record(snapshot)?;
             return Ok(json!({
                 "command": "lan.wol.send",
                 "dry_run": false,
@@ -382,6 +409,7 @@ impl ActionCommand for WolSendAction {
                 "repeat_count": repeat_count,
                 "packet_bytes": MAGIC_PACKET_LEN,
                 "packet_hex": packet_hex,
+                "rollback_snapshot": recorded,
             }));
         }
 
@@ -389,6 +417,7 @@ impl ActionCommand for WolSendAction {
         for _ in 0..repeat_count {
             live.send_magic_packet(target, &packet).map_err(McpToolError::from)?;
         }
+        let recorded = self.rollback_store.record(snapshot)?;
 
         Ok(json!({
             "command": "lan.wol.send",
@@ -401,6 +430,7 @@ impl ActionCommand for WolSendAction {
             "repeat_count": repeat_count,
             "packet_bytes": MAGIC_PACKET_LEN,
             "packet_hex": packet_hex,
+            "rollback_snapshot": recorded,
         }))
     }
 }

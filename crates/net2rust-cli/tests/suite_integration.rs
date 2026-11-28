@@ -271,26 +271,36 @@ fn test_metadata_smithery_and_mcp_json_parity() {
         .collect();
     assert_eq!(mcp_names.len(), 68);
 
-    // metadata.json tools (55) + actions (13)
+    // Unified v2 metadata.json schema: mcp_tools_count == 68 (55 RO + 13 Mut), no legacy actions[] array
+    assert_eq!(metadata["mcp_tools_count"], json!(68));
+    assert!(metadata.get("actions").is_none());
     let meta_tools = metadata["tools"].as_array().unwrap();
-    assert_eq!(meta_tools.len(), 55);
-    let meta_tool_ids: BTreeSet<String> = meta_tools
-        .iter()
-        .map(|t| t["id"].as_str().unwrap().to_string())
-        .collect();
+    assert_eq!(meta_tools.len(), 68);
+
+    let mut meta_ro_ids = BTreeSet::new();
+    let mut meta_mut_ids = BTreeSet::new();
+    for entry in meta_tools {
+        let id = entry["id"].as_str().unwrap().to_string();
+        let ro = entry["readOnly"]
+            .as_bool()
+            .expect("metadata v2 entry missing readOnly bool");
+        let summary = entry["summary"].as_str().expect("metadata v2 entry missing summary");
+        assert!(!summary.trim().is_empty(), "empty summary for '{id}'");
+        if ro {
+            assert!(meta_ro_ids.insert(id.clone()), "duplicate RO metadata id '{id}'");
+        } else {
+            assert!(meta_mut_ids.insert(id.clone()), "duplicate Mut metadata id '{id}'");
+        }
+    }
+
+    assert_eq!(meta_ro_ids.len(), 55);
+    assert_eq!(meta_mut_ids.len(), 13);
     let descriptor_ids: BTreeSet<String> = descriptors.iter().map(|d| d.id.to_string()).collect();
     let provider_ids: BTreeSet<String> = providers.iter().map(|p| p.tool_id().to_string()).collect();
-    assert_eq!(meta_tool_ids, descriptor_ids);
-    assert_eq!(meta_tool_ids, provider_ids);
-
-    let meta_actions = metadata["actions"].as_array().unwrap();
-    assert_eq!(meta_actions.len(), 13);
-    let meta_action_ids: BTreeSet<String> = meta_actions
-        .iter()
-        .map(|a| a["id"].as_str().unwrap().to_string())
-        .collect();
     let action_ids: BTreeSet<String> = actions.iter().map(|a| a.command_id().to_string()).collect();
-    assert_eq!(meta_action_ids, action_ids);
+    assert_eq!(meta_ro_ids, descriptor_ids);
+    assert_eq!(meta_ro_ids, provider_ids);
+    assert_eq!(meta_mut_ids, action_ids);
 
     // smithery.yaml lists all 68 endpoints (`- name: <id>`) and includes toggle-auto description.
     assert!(smithery_raw.contains("toggle-auto"));
@@ -373,6 +383,30 @@ fn test_net2rust_binary_cli_mcp_and_policy_subprocesses() {
     );
     let allowed_val: Value = serde_json::from_slice(&allowed.stdout).unwrap();
     assert_eq!(allowed_val["dry_run"], json!(true));
+
+    // --dry-run-only permits safe preview without -y and blocks live execution even with -y
+    let dry_only_cli = Command::new(bin)
+        .args([
+            "--offline",
+            "-y",
+            "--dry-run-only",
+            "lan",
+            "wol",
+            "--send",
+            "--mac",
+            "00:11:22:33:44:55",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry_only_cli.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dry_only_cli.stderr)
+    );
+    let dry_only_val: Value = serde_json::from_slice(&dry_only_cli.stdout).unwrap();
+    assert_eq!(dry_only_val["dry_run"], json!(true));
+    assert_eq!(dry_only_val["sent"], json!(false));
+    assert!(dry_only_val["rollback_snapshot"].is_object());
 
     // Live `--sort -local_port` two-token CLI invocation
     let sorted = Command::new(bin)

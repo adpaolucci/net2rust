@@ -13,7 +13,7 @@ pub mod whois;
 
 use std::sync::Arc;
 
-use guap_mcp::ActionCommand;
+use guap_mcp::{ActionCommand, RollbackStore};
 use guap_table::TableProvider;
 use net2rust_core::{DomainCrateExport, NetContext, ToolCategory, ToolDescriptor};
 
@@ -47,6 +47,10 @@ pub fn providers(ctx: &NetContext) -> Vec<Arc<dyn TableProvider>> {
 
 pub fn actions(ctx: &NetContext) -> Vec<Arc<dyn ActionCommand>> {
     actions::actions(ctx)
+}
+
+pub fn actions_with_rollback_store(ctx: &NetContext, store: Arc<RollbackStore>) -> Vec<Arc<dyn ActionCommand>> {
+    actions::actions_with_rollback_store(ctx, store)
 }
 
 #[cfg(test)]

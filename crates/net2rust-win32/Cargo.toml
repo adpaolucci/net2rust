@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Native Win32 GUI console for net2rust via guap-gui-win32 and WinSafe"
 
 [[bin]]

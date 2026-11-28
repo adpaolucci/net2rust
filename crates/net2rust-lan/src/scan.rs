@@ -22,6 +22,24 @@ use crate::resolve::{DnsBackend, LiveWinSockDnsBackend};
 pub const MAX_SCAN_HOSTS: usize = 4096;
 pub const DEFAULT_TCP_PROBE_PORTS: &[u16] = &[22, 80, 135, 139, 443, 445, 3389];
 
+#[cfg(any(windows, test))]
+const MAX_ADAPTERS_BUF_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(any(windows, test))]
+fn ptr_in_buf<T>(ptr: *const T, buf_start: usize, buf_end: usize) -> bool {
+    if ptr.is_null() {
+        return false;
+    }
+    let addr = ptr as usize;
+    if !addr.is_multiple_of(std::mem::align_of::<T>()) {
+        return false;
+    }
+    let Some(end) = addr.checked_add(std::mem::size_of::<T>()) else {
+        return false;
+    };
+    addr >= buf_start && end <= buf_end
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArpEntry {
     pub ip: Ipv4Addr,
@@ -112,7 +130,7 @@ mod win32_arp {
     use std::ptr;
 
     use net2rust_core::{CidrV4, MacAddr, NetError, NetResult};
-    use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, NO_ERROR};
+    use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, ERROR_SUCCESS, NO_ERROR};
     use windows::Win32::NetworkManagement::IpHelper::{
         FreeMibTable, GAA_FLAG_INCLUDE_PREFIX, GetAdaptersAddresses, GetIpNetTable2, IF_TYPE_SOFTWARE_LOOPBACK,
         IP_ADAPTER_ADDRESSES_LH, MIB_IPNET_TABLE2, SendARP,
@@ -223,7 +241,13 @@ mod win32_arp {
         let mut attempts = 0;
         loop {
             attempts += 1;
+            if (buf_size as usize) > super::MAX_ADAPTERS_BUF_BYTES {
+                return Err(NetError::Internal(format!(
+                    "GetAdaptersAddresses requested buffer ({buf_size} bytes) exceeds limit"
+                )));
+            }
             buf = vec![0u64; (buf_size as usize).div_ceil(8)];
+            buf_size = (buf.len().saturating_mul(8)) as u32;
             // SAFETY: `buf` is 8-byte aligned and sized `buf_size` bytes.
             let rc = unsafe {
                 GetAdaptersAddresses(
@@ -237,6 +261,9 @@ mod win32_arp {
             if rc == ERROR_SUCCESS.0 {
                 break;
             }
+            if rc == ERROR_NO_DATA.0 {
+                return Ok(Vec::new());
+            }
             if rc == ERROR_BUFFER_OVERFLOW.0 && attempts < 4 {
                 continue;
             }
@@ -245,10 +272,21 @@ mod win32_arp {
             )));
         }
 
+        let buf_start = buf.as_ptr() as usize;
+        let buf_bytes = buf.len().saturating_mul(size_of::<u64>());
+        let buf_end = buf_start.saturating_add(buf_bytes);
+        if (buf_size as usize) < size_of::<IP_ADAPTER_ADDRESSES_LH>()
+            || buf_bytes < size_of::<IP_ADAPTER_ADDRESSES_LH>()
+        {
+            return Ok(Vec::new());
+        }
+
         let mut out = Vec::new();
         let mut cur = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        while !cur.is_null() {
-            // SAFETY: `cur` points within `buf` populated by `GetAdaptersAddresses`.
+        let mut steps = 0usize;
+        while super::ptr_in_buf(cur, buf_start, buf_end) && steps < 4096 {
+            steps += 1;
+            // SAFETY: `cur` is aligned and verified to lie completely within `buf`.
             let adapter = unsafe { &*cur };
             if adapter.IfType != IF_TYPE_SOFTWARE_LOOPBACK && adapter.OperStatus == IfOperStatusUp {
                 // SAFETY: `FriendlyName` is a valid NUL-terminated PWSTR inside `buf` or null.
@@ -265,13 +303,19 @@ mod win32_arp {
                 };
 
                 let mut uc = adapter.FirstUnicastAddress;
-                while !uc.is_null() {
-                    // SAFETY: `uc` points to a valid `IP_ADAPTER_UNICAST_ADDRESS_LH` in `buf`.
+                let mut uc_steps = 0usize;
+                while super::ptr_in_buf(uc, buf_start, buf_end) && uc_steps < 512 {
+                    uc_steps += 1;
+                    // SAFETY: `uc` is aligned and verified to lie completely within `buf`.
                     let uaddr = unsafe { &*uc };
                     let sa = uaddr.Address.lpSockaddr;
-                    if !sa.is_null() && (uaddr.Address.iSockaddrLength as usize) >= size_of::<SOCKADDR_IN>() {
-                        // SAFETY: `sa` points to a `SOCKADDR` header.
-                        let family = unsafe { (*sa).sa_family };
+                    if !sa.is_null()
+                        && usize::try_from(uaddr.Address.iSockaddrLength)
+                            .ok()
+                            .is_some_and(|len| len >= size_of::<SOCKADDR_IN>())
+                    {
+                        // SAFETY: `sa` points to a `SOCKADDR` header (at least `size_of::<SOCKADDR_IN>()` bytes).
+                        let family = unsafe { ptr::read_unaligned(sa).sa_family };
                         if family == AF_INET {
                             // SAFETY: `family == AF_INET` and `iSockaddrLength >= size_of::<SOCKADDR_IN>()`.
                             let sin = unsafe { ptr::read_unaligned(sa.cast::<SOCKADDR_IN>()) };
@@ -1241,5 +1285,25 @@ mod tests {
         assert_eq!(data.rows[0].cells[4], CellValue::Text("ROUTER".into()));
         assert_eq!(data.rows[0].cells[8], CellValue::Text("80, 443".into()));
         assert_eq!(data.rows[0].cells[9], CellValue::Text("ARP+ICMP".into()));
+    }
+
+    #[test]
+    fn test_ptr_in_buf_bounds_and_alignment() {
+        const { assert!(MAX_ADAPTERS_BUF_BYTES >= 16_384) };
+        let buf = [0u64; 4];
+        let start = buf.as_ptr() as usize;
+        let end = start + std::mem::size_of_val(&buf);
+
+        assert!(ptr_in_buf(buf.as_ptr(), start, end));
+        assert!(ptr_in_buf(buf.as_ptr().wrapping_add(3), start, end));
+        // Out of bounds past end
+        assert!(!ptr_in_buf(buf.as_ptr().wrapping_add(4), start, end));
+        // Null pointer
+        assert!(!ptr_in_buf::<u64>(std::ptr::null(), start, end));
+        // Misaligned pointer (offset by 1 byte for u64 alignment=8)
+        let misaligned = (start + 1) as *const u64;
+        assert!(!ptr_in_buf(misaligned, start, end));
+        // Pointer before start
+        assert!(!ptr_in_buf(buf.as_ptr().wrapping_sub(1), start, end));
     }
 }

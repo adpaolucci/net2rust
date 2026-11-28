@@ -14,6 +14,10 @@ struct Args {
     #[arg(long)]
     allow_mutating: bool,
 
+    /// Enforce DryRunOnly policy mode (permits dry_run=true previews, blocks live mutations even with --allow-mutating)
+    #[arg(long)]
+    dry_run_only: bool,
+
     /// Print registered MCP tools as JSON and exit
     #[arg(long)]
     tools: bool,
@@ -55,11 +59,7 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     init_tracing();
 
-    let policy = if args.allow_mutating {
-        PolicyMode::AllowMutating
-    } else {
-        PolicyMode::ReadOnlyOnly
-    };
+    let policy = PolicyMode::from_flags(args.allow_mutating, args.dry_run_only);
     let ctx = build_context(&args);
     let registry = net2rust_mcp::build_registry(&ctx, policy);
     if args.tools {
@@ -88,6 +88,13 @@ mod tests {
         assert_eq!(
             registry.list_tools().as_array().unwrap().len(),
             net2rust_mcp::EXPECTED_TOTAL_TOOLS
+        );
+
+        let dry_only_args =
+            Args::try_parse_from(["net2rust-mcp", "--offline", "--allow-mutating", "--dry-run-only"]).unwrap();
+        assert_eq!(
+            PolicyMode::from_flags(dry_only_args.allow_mutating, dry_only_args.dry_run_only),
+            PolicyMode::DryRunOnly
         );
     }
 }

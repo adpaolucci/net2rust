@@ -8301,6 +8301,10 @@ fn assert_r4_clean_bytes_with_options(
                 }
                 work_bytes.to_mut()[line_start..line_end].fill(b'_');
                 masked_any = true;
+            } else if !inside_csv && doc_has_md_separator && line_start == 0 && line.starts_with(b"# ") {
+                verify_markdown_title_line(&line[2..], depth)?;
+                work_bytes.to_mut()[line_start..line_end].fill(b'_');
+                masked_any = true;
             }
             line_start = line_end + 1;
         }
@@ -11737,6 +11741,71 @@ fn has_unredacted_closing_keymaterial_tag_with_depth(bytes: &[u8], depth: usize)
     raw_string_has_unredacted_closing_keymaterial_tag(bytes, true)
 }
 
+fn is_valid_escaped_markdown_title(raw: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < raw.len() {
+        match raw[i] {
+            b'<' | b'>' => return false,
+            b'\\' => {
+                let Some(&next) = raw.get(i + 1) else {
+                    return false;
+                };
+                if !matches!(next, b'\\' | b'#' | b'[' | b']' | b'`' | b'|') {
+                    return false;
+                }
+                i += 2;
+            }
+            b'&' => {
+                if raw[i..].starts_with(b"&amp;") {
+                    i += 5;
+                } else if raw[i..].starts_with(b"&lt;") || raw[i..].starts_with(b"&gt;") {
+                    i += 4;
+                } else {
+                    return false;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    true
+}
+
+fn unescape_markdown_title(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i] == b'\\'
+            && let Some(&next) = raw.get(i + 1)
+            && matches!(next, b'\\' | b'#' | b'[' | b']' | b'`' | b'|')
+        {
+            out.push(next);
+            i += 2;
+        } else if raw[i..].starts_with(b"&lt;") {
+            out.push(b'<');
+            i += 4;
+        } else if raw[i..].starts_with(b"&gt;") {
+            out.push(b'>');
+            i += 4;
+        } else if raw[i..].starts_with(b"&amp;") {
+            out.push(b'&');
+            i += 5;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn verify_markdown_title_line(raw_title: &[u8], depth: usize) -> Result<(), ReportError> {
+    if is_valid_escaped_markdown_title(raw_title) {
+        let unescaped = unescape_markdown_title(raw_title);
+        assert_r4_clean_decoded_cell_with_depth(&unescaped, depth)
+    } else {
+        assert_r4_clean_decoded_cell_with_depth(raw_title, depth)
+    }
+}
+
 fn verify_markdown_table_cell(cell: &[u8], depth: usize) -> Result<(), ReportError> {
     let full_unescaped = unescape_markdown_cell(cell);
     match assert_r4_clean_decoded_cell_with_depth(&full_unescaped, depth) {
@@ -11856,9 +11925,11 @@ fn assert_r4_clean_for_format(bytes: &[u8], format: ExportFormat) -> Result<(), 
         }
         ExportFormat::Html | ExportFormat::HtmlVertical => verify_html_with_embedded_json(bytes, 0),
         ExportFormat::Markdown => {
-            for line in bytes.split(|&b| b == b'\n') {
+            for (line_idx, line) in bytes.split(|&b| b == b'\n').enumerate() {
                 let line = line.strip_suffix(b"\r").unwrap_or(line);
-                if is_strict_markdown_table_line(line, true) {
+                if line_idx == 0 && line.starts_with(b"# ") {
+                    verify_markdown_title_line(&line[2..], 0)?;
+                } else if is_strict_markdown_table_line(line, true) {
                     for raw_cell in split_markdown_row_cells(line.trim_ascii()) {
                         let cell = raw_cell.strip_prefix(b" ").unwrap_or(raw_cell);
                         let cell = cell.strip_suffix(b" ").unwrap_or(cell);
@@ -19414,5 +19485,33 @@ mod tests {
                 assert!(t_bd.elapsed() < std::time::Duration::from_millis(1000));
             }
         });
+    }
+
+    #[test]
+    fn test_markdown_escaped_title_r4_verification() {
+        let md_clean_redacted = concat!(
+            "# &lt;keyMaterial&gt;\\[REDACTED\\]&lt;/keyMaterial&gt;\n\n",
+            "| Col |\n| :--- |\n| ok |\n"
+        );
+        assert_r4_clean_for_format(md_clean_redacted.as_bytes(), ExportFormat::Markdown).unwrap();
+        assert_r4_clean_bytes(md_clean_redacted.as_bytes()).unwrap();
+
+        let md_escaped_leak = concat!(
+            "# &lt;keyMaterial&gt;SecretPass&lt;/keyMaterial&gt;\n\n",
+            "| Col |\n| :--- |\n| ok |\n"
+        );
+        assert!(assert_r4_clean_for_format(md_escaped_leak.as_bytes(), ExportFormat::Markdown).is_err());
+        assert!(assert_r4_clean_bytes(md_escaped_leak.as_bytes()).is_err());
+
+        let md_redacted_suffix_leak = concat!(
+            "# &lt;keyMaterial&gt;\\[REDACTED\\]SecretPass&lt;/keyMaterial&gt;\n\n",
+            "| Col |\n| :--- |\n| ok |\n"
+        );
+        assert!(assert_r4_clean_for_format(md_redacted_suffix_leak.as_bytes(), ExportFormat::Markdown).is_err());
+        assert!(assert_r4_clean_bytes(md_redacted_suffix_leak.as_bytes()).is_err());
+
+        let md_raw_leak = "# <keyMaterial>RawSecret</keyMaterial>\n\n| Col |\n| :--- |\n| ok |\n";
+        assert!(assert_r4_clean_for_format(md_raw_leak.as_bytes(), ExportFormat::Markdown).is_err());
+        assert!(assert_r4_clean_bytes(md_raw_leak.as_bytes()).is_err());
     }
 }

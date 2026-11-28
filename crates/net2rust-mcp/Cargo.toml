@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Policy-gated MCP JSON-RPC 2.0 stdio server for net2rust"
 
 [[bin]]

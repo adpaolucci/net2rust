@@ -2,10 +2,11 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
 use std::sync::Arc;
 
-use guap_mcp::{ActionCommand, ActionRiskLevel, McpToolError};
+use guap_mcp::{ActionCommand, ActionRiskLevel, McpToolError, RollbackSnapshot, RollbackStore};
 use net2rust_core::{CidrV4, CidrV6, ExecutionMode, NetContext, NetError};
 use serde_json::{Value, json};
 
+use crate::model::RawRouteRow;
 use crate::offline;
 
 pub const ACTION_ID_PORTS_CLOSE: &str = "sockets.ports.close";
@@ -13,10 +14,17 @@ pub const ACTION_ID_ROUTES_ADD: &str = "sockets.routes.add";
 pub const ACTION_ID_ROUTES_DELETE: &str = "sockets.routes.delete";
 
 pub fn build_all_actions(ctx: &NetContext) -> Vec<Arc<dyn ActionCommand>> {
+    build_all_actions_with_rollback_store(ctx, Arc::new(RollbackStore::in_memory()))
+}
+
+pub fn build_all_actions_with_rollback_store(
+    ctx: &NetContext,
+    store: Arc<RollbackStore>,
+) -> Vec<Arc<dyn ActionCommand>> {
     vec![
-        Arc::new(ClosePortAction::new(ctx.clone())),
-        Arc::new(AddRouteAction::new(ctx.clone())),
-        Arc::new(DeleteRouteAction::new(ctx.clone())),
+        Arc::new(ClosePortAction::new(ctx.clone()).with_rollback_store(Arc::clone(&store))),
+        Arc::new(AddRouteAction::new(ctx.clone()).with_rollback_store(Arc::clone(&store))),
+        Arc::new(DeleteRouteAction::new(ctx.clone()).with_rollback_store(store)),
     ]
 }
 
@@ -214,11 +222,86 @@ fn parse_route_spec(args: &Value, require_or_allow_metric: bool) -> Result<Parse
 // 1. sockets.ports.close (SetTcpEntry)
 pub struct ClosePortAction {
     ctx: NetContext,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl ClosePortAction {
     pub fn new(ctx: NetContext) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            rollback_store: Arc::new(RollbackStore::in_memory()),
+        }
+    }
+
+    pub fn with_rollback_store(mut self, store: Arc<RollbackStore>) -> Self {
+        self.rollback_store = store;
+        self
+    }
+
+    fn capture_before_snapshot(
+        &self,
+        local_v4: Ipv4Addr,
+        local_port: u16,
+        remote_v4: Ipv4Addr,
+        remote_port: u16,
+    ) -> RollbackSnapshot {
+        let target = format!("{local_v4}:{local_port}->{remote_v4}:{remote_port}");
+        let matched = match &self.ctx.mode {
+            ExecutionMode::Offline(cfg) => offline::load_ports_bundle(cfg).ok().and_then(|bundle| {
+                bundle.tcp.into_iter().find(|r| {
+                    r.local_addr == IpAddr::V4(local_v4)
+                        && r.local_port == local_port
+                        && r.remote_addr == IpAddr::V4(remote_v4)
+                        && r.remote_port == remote_port
+                })
+            }),
+            ExecutionMode::Live => {
+                #[cfg(windows)]
+                {
+                    crate::win32_iphelper::query_ports_live(false).ok().and_then(|bundle| {
+                        bundle.tcp.into_iter().find(|r| {
+                            r.local_addr == IpAddr::V4(local_v4)
+                                && r.local_port == local_port
+                                && r.remote_addr == IpAddr::V4(remote_v4)
+                                && r.remote_port == remote_port
+                        })
+                    })
+                }
+                #[cfg(not(windows))]
+                {
+                    None
+                }
+            }
+        };
+
+        let before_state = match matched {
+            Some(row) => json!({
+                "found": true,
+                "protocol": row.protocol,
+                "state_code": row.state_code,
+                "local_addr": row.local_addr.to_string(),
+                "local_port": row.local_port,
+                "remote_addr": row.remote_addr.to_string(),
+                "remote_port": row.remote_port,
+                "pid": row.pid,
+                "process_name": row.process_name,
+            }),
+            None => json!({
+                "found": false,
+                "protocol": "TCP",
+                "local_addr": local_v4.to_string(),
+                "local_port": local_port,
+                "remote_addr": remote_v4.to_string(),
+                "remote_port": remote_port,
+            }),
+        };
+
+        RollbackSnapshot::non_restorable(
+            ACTION_ID_PORTS_CLOSE,
+            target,
+            before_state,
+            "TCP connection termination (MIB_TCP_STATE_DELETE_TCB) is irreversible; the owning application must re-establish the connection.",
+        )
     }
 }
 
@@ -283,6 +366,7 @@ impl ActionCommand for ClosePortAction {
 
         let local_port = required_port(obj, "local_port", 1)?;
         let remote_port = required_port(obj, "remote_port", 0)?;
+        let snapshot = self.capture_before_snapshot(local_v4, local_port, remote_v4, remote_port);
 
         if dry_run {
             return Ok(json!({
@@ -294,7 +378,8 @@ impl ActionCommand for ClosePortAction {
                     "remote_addr": remote_v4.to_string(),
                     "remote_port": remote_port,
                 },
-                "state": "MIB_TCP_STATE_DELETE_TCB"
+                "state": "MIB_TCP_STATE_DELETE_TCB",
+                "rollback_snapshot": snapshot,
             }));
         }
 
@@ -314,6 +399,7 @@ impl ActionCommand for ClosePortAction {
             }
         }
 
+        let recorded = self.rollback_store.record(snapshot)?;
         Ok(json!({
             "dry_run": false,
             "closed": true,
@@ -321,6 +407,7 @@ impl ActionCommand for ClosePortAction {
             "local_port": local_port,
             "remote_addr": remote_v4.to_string(),
             "remote_port": remote_port,
+            "rollback_snapshot": recorded,
         }))
     }
 }
@@ -328,11 +415,56 @@ impl ActionCommand for ClosePortAction {
 // 2. sockets.routes.add (CreateIpForwardEntry2)
 pub struct AddRouteAction {
     ctx: NetContext,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl AddRouteAction {
     pub fn new(ctx: NetContext) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            rollback_store: Arc::new(RollbackStore::in_memory()),
+        }
+    }
+
+    pub fn with_rollback_store(mut self, store: Arc<RollbackStore>) -> Self {
+        self.rollback_store = store;
+        self
+    }
+
+    fn build_snapshot(&self, spec: &ParsedRouteSpec) -> RollbackSnapshot {
+        let target = format!("{}/{} via {}", spec.destination, spec.prefix_length, spec.next_hop);
+        let existed_before = match &self.ctx.mode {
+            ExecutionMode::Offline(cfg) => offline::load_routes(cfg).ok().is_some_and(|routes| {
+                routes.iter().any(|r| {
+                    r.destination == spec.destination
+                        && r.prefix_length == spec.prefix_length
+                        && r.next_hop == spec.next_hop
+                        && spec.interface_index.is_none_or(|i| r.interface_index == i)
+                })
+            }),
+            ExecutionMode::Live => false,
+        };
+
+        RollbackSnapshot::new(
+            ACTION_ID_ROUTES_ADD,
+            target.clone(),
+            json!({
+                "existed_before": existed_before,
+                "planned_route": {
+                    "destination": spec.destination.to_string(),
+                    "prefix_length": spec.prefix_length,
+                    "next_hop": spec.next_hop.to_string(),
+                    "interface_index": spec.interface_index,
+                    "interface_alias": spec.interface_alias,
+                    "metric": spec.metric,
+                }
+            }),
+            format!(
+                "Invoke {ACTION_ID_ROUTES_DELETE} for {target} (interface_index={:?}, interface_alias={:?})",
+                spec.interface_index, spec.interface_alias
+            ),
+            true,
+        )
     }
 }
 
@@ -367,6 +499,7 @@ impl ActionCommand for AddRouteAction {
 
     fn execute(&self, args: &Value, dry_run: bool) -> Result<Value, McpToolError> {
         let spec = parse_route_spec(args, true)?;
+        let snapshot = self.build_snapshot(&spec);
 
         if dry_run {
             return Ok(json!({
@@ -379,7 +512,8 @@ impl ActionCommand for AddRouteAction {
                     "interface_index": spec.interface_index,
                     "interface_alias": spec.interface_alias,
                     "metric": spec.metric,
-                }
+                },
+                "rollback_snapshot": snapshot,
             }));
         }
 
@@ -417,6 +551,7 @@ impl ActionCommand for AddRouteAction {
             }
         }
 
+        let recorded = self.rollback_store.record(snapshot)?;
         Ok(json!({
             "dry_run": false,
             "added": true,
@@ -427,7 +562,8 @@ impl ActionCommand for AddRouteAction {
                 "interface_index": spec.interface_index,
                 "interface_alias": spec.interface_alias,
                 "metric": spec.metric,
-            }
+            },
+            "rollback_snapshot": recorded,
         }))
     }
 }
@@ -435,11 +571,87 @@ impl ActionCommand for AddRouteAction {
 // 3. sockets.routes.delete (DeleteIpForwardEntry2)
 pub struct DeleteRouteAction {
     ctx: NetContext,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl DeleteRouteAction {
     pub fn new(ctx: NetContext) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            rollback_store: Arc::new(RollbackStore::in_memory()),
+        }
+    }
+
+    pub fn with_rollback_store(mut self, store: Arc<RollbackStore>) -> Self {
+        self.rollback_store = store;
+        self
+    }
+
+    fn find_existing_route(&self, spec: &ParsedRouteSpec) -> Option<RawRouteRow> {
+        let routes = match &self.ctx.mode {
+            ExecutionMode::Offline(cfg) => offline::load_routes(cfg).ok()?,
+            ExecutionMode::Live => {
+                #[cfg(windows)]
+                {
+                    crate::win32_iphelper::query_routes_live().ok()?
+                }
+                #[cfg(not(windows))]
+                {
+                    return None;
+                }
+            }
+        };
+
+        routes.into_iter().find(|r| {
+            let idx_ok = spec.interface_index.is_none_or(|i| r.interface_index == i);
+            let alias_ok = spec.interface_alias.as_deref().is_none_or(|a| {
+                r.interface_alias
+                    .as_deref()
+                    .is_some_and(|ra| ra.eq_ignore_ascii_case(a))
+            });
+            r.destination == spec.destination
+                && r.prefix_length == spec.prefix_length
+                && r.next_hop == spec.next_hop
+                && idx_ok
+                && alias_ok
+        })
+    }
+
+    fn snapshot_for_route(spec: &ParsedRouteSpec, existing: Option<&RawRouteRow>) -> RollbackSnapshot {
+        let target = format!("{}/{} via {}", spec.destination, spec.prefix_length, spec.next_hop);
+        let (before_state, restore_hint) = match existing {
+            Some(row) => (
+                json!({
+                    "found": true,
+                    "destination": row.destination.to_string(),
+                    "prefix_length": row.prefix_length,
+                    "next_hop": row.next_hop.to_string(),
+                    "interface_index": row.interface_index,
+                    "interface_alias": row.interface_alias,
+                    "metric": row.metric,
+                    "protocol": row.protocol,
+                }),
+                format!(
+                    "Invoke {ACTION_ID_ROUTES_ADD} with destination={}/{}, next_hop={}, interface_index={}, metric={}",
+                    row.destination, row.prefix_length, row.next_hop, row.interface_index, row.metric
+                ),
+            ),
+            None => (
+                json!({
+                    "found": false,
+                    "destination": spec.destination.to_string(),
+                    "prefix_length": spec.prefix_length,
+                    "next_hop": spec.next_hop.to_string(),
+                    "interface_index": spec.interface_index,
+                    "interface_alias": spec.interface_alias,
+                }),
+                format!(
+                    "Invoke {ACTION_ID_ROUTES_ADD} with destination={}/{}, next_hop={}, interface_index={:?}",
+                    spec.destination, spec.prefix_length, spec.next_hop, spec.interface_index
+                ),
+            ),
+        };
+        RollbackSnapshot::new(ACTION_ID_ROUTES_DELETE, target, before_state, restore_hint, true)
     }
 }
 
@@ -475,6 +687,8 @@ impl ActionCommand for DeleteRouteAction {
         let spec = parse_route_spec(args, false)?;
 
         if dry_run {
+            let existing = self.find_existing_route(&spec);
+            let snapshot = Self::snapshot_for_route(&spec, existing.as_ref());
             return Ok(json!({
                 "dry_run": true,
                 "command": ACTION_ID_ROUTES_DELETE,
@@ -484,12 +698,14 @@ impl ActionCommand for DeleteRouteAction {
                     "next_hop": spec.next_hop.to_string(),
                     "interface_index": spec.interface_index,
                     "interface_alias": spec.interface_alias,
-                }
+                },
+                "rollback_snapshot": snapshot,
             }));
         }
 
-        match &self.ctx.mode {
+        let captured = match &self.ctx.mode {
             ExecutionMode::Offline(cfg) => {
+                let existing = self.find_existing_route(&spec);
                 offline::delete_offline_route(
                     cfg,
                     spec.destination,
@@ -498,17 +714,19 @@ impl ActionCommand for DeleteRouteAction {
                     spec.interface_index,
                     spec.interface_alias.as_deref(),
                 )?;
+                existing
             }
             ExecutionMode::Live => {
                 #[cfg(windows)]
                 {
-                    crate::win32_iphelper::delete_route_live(
+                    let deleted = crate::win32_iphelper::delete_route_live(
                         spec.destination,
                         spec.prefix_length,
                         spec.next_hop,
                         spec.interface_index,
                         spec.interface_alias.as_deref(),
                     )?;
+                    Some(deleted)
                 }
                 #[cfg(not(windows))]
                 {
@@ -518,8 +736,10 @@ impl ActionCommand for DeleteRouteAction {
                     .into());
                 }
             }
-        }
+        };
 
+        let snapshot = Self::snapshot_for_route(&spec, captured.as_ref());
+        let recorded = self.rollback_store.record(snapshot)?;
         Ok(json!({
             "dry_run": false,
             "deleted": true,
@@ -529,7 +749,8 @@ impl ActionCommand for DeleteRouteAction {
                 "next_hop": spec.next_hop.to_string(),
                 "interface_index": spec.interface_index,
                 "interface_alias": spec.interface_alias,
-            }
+            },
+            "rollback_snapshot": recorded,
         }))
     }
 }

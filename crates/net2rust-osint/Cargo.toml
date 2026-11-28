@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "10 WHOIS/RDAP, offline GeoIP/OUI, DNS, hosting, and DNS/network profile tools for net2rust"
 
 [dependencies]

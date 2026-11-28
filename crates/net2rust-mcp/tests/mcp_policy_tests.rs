@@ -3,12 +3,13 @@
 use std::collections::BTreeSet;
 use std::io::{BufReader, Cursor, Write};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
-use guap_mcp::{JsonRpcError, MCP_PROTOCOL_VERSION, PolicyMode};
+use guap_mcp::{JsonRpcError, MCP_PROTOCOL_VERSION, PolicyMode, RollbackStore};
 use net2rust_core::{NetContext, OfflineConfig};
 use net2rust_mcp::{
     EXPECTED_ACTION_COUNT, EXPECTED_PROVIDER_COUNT, EXPECTED_TOTAL_TOOLS, all_actions, all_providers,
-    all_tool_descriptors, build_registry, run_stdio_with,
+    all_tool_descriptors, build_registry, build_registry_with_rollback_store, run_stdio_with,
 };
 use serde_json::{Value, json};
 
@@ -181,6 +182,7 @@ fn test_all_55_read_only_providers_execute_offline() {
 fn test_all_13_mutating_actions_enforce_policy_gates_and_dry_run() {
     let ctx = NetContext::offline(OfflineConfig::default());
     let read_only = build_registry(&ctx, PolicyMode::ReadOnlyOnly);
+    let dry_run_only = build_registry(&ctx, PolicyMode::DryRunOnly);
     let allow_mutating = build_registry(&ctx, PolicyMode::AllowMutating);
 
     for (cmd_id, base_args) in mutating_sample_args() {
@@ -195,14 +197,46 @@ fn test_all_13_mutating_actions_enforce_policy_gates_and_dry_run() {
             "ReadOnlyOnly must return -32003 for '{cmd_id}', got {err:?}"
         );
 
-        // 2. AllowMutating without confirm_destructive=true must still return -32003.
-        let mut unconfirmed_args = base_args.clone();
-        unconfirmed_args["dry_run"] = json!(true);
-        let err2 = allow_mutating.dispatch(cmd_id, &unconfirmed_args).unwrap_err();
+        // 2a. AllowMutating without confirm_destructive=true and dry_run=false must return -32003.
+        let mut unconfirmed_live = base_args.clone();
+        unconfirmed_live["dry_run"] = json!(false);
+        let err2 = allow_mutating.dispatch(cmd_id, &unconfirmed_live).unwrap_err();
         assert_eq!(
             err2.code,
             JsonRpcError::POLICY_DENIED,
-            "AllowMutating without confirm_destructive must return -32003 for '{cmd_id}', got {err2:?}"
+            "AllowMutating unconfirmed dry_run=false must return -32003 for '{cmd_id}', got {err2:?}"
+        );
+
+        // 2b. AllowMutating without confirm_destructive=true and dry_run=true must succeed as safe preview.
+        let mut unconfirmed_preview = base_args.clone();
+        unconfirmed_preview["dry_run"] = json!(true);
+        let preview = allow_mutating
+            .dispatch(cmd_id, &unconfirmed_preview)
+            .unwrap_or_else(|e| panic!("AllowMutating unconfirmed dry_run=true preview failed for '{cmd_id}': {e:?}"));
+        assert_eq!(preview["dry_run"], json!(true), "'{cmd_id}' did not echo dry_run=true");
+        assert_ne!(preview["applied"], json!(true), "'{cmd_id}' mutated on dry_run=true");
+        assert_ne!(preview["closed"], json!(true), "'{cmd_id}' closed on dry_run=true");
+        assert_ne!(preview["added"], json!(true), "'{cmd_id}' added on dry_run=true");
+        assert_ne!(preview["deleted"], json!(true), "'{cmd_id}' deleted on dry_run=true");
+        assert_ne!(preview["sent"], json!(true), "'{cmd_id}' sent on dry_run=true");
+        assert!(
+            preview["rollback_snapshot"].is_object(),
+            "'{cmd_id}' dry_run preview missing rollback_snapshot"
+        );
+
+        // 2c. DryRunOnly allows dry_run=true previews without confirm_destructive and blocks dry_run=false.
+        let dry_only_preview = dry_run_only
+            .dispatch(cmd_id, &unconfirmed_preview)
+            .unwrap_or_else(|e| panic!("DryRunOnly dry_run=true failed for '{cmd_id}': {e:?}"));
+        assert_eq!(dry_only_preview["dry_run"], json!(true));
+        let mut dry_only_live = base_args.clone();
+        dry_only_live["confirm_destructive"] = json!(true);
+        dry_only_live["dry_run"] = json!(false);
+        let dry_only_err = dry_run_only.dispatch(cmd_id, &dry_only_live).unwrap_err();
+        assert_eq!(
+            dry_only_err.code,
+            JsonRpcError::POLICY_DENIED,
+            "DryRunOnly must deny live dry_run=false for '{cmd_id}'"
         );
 
         // 3. AllowMutating + confirm_destructive=true + dry_run=true must succeed cleanly.
@@ -214,6 +248,177 @@ fn test_all_13_mutating_actions_enforce_policy_gates_and_dry_run() {
             .unwrap_or_else(|e| panic!("AllowMutating dry_run failed for '{cmd_id}': {e:?}"));
         assert_eq!(out["dry_run"], json!(true), "'{cmd_id}' did not echo dry_run=true");
     }
+}
+
+#[test]
+fn test_all_13_mutating_actions_capture_and_record_rollback_snapshots() {
+    let ctx = NetContext::offline(OfflineConfig {
+        scenario: Some("rollback_e2e_test".to_string()),
+        ..OfflineConfig::default()
+    });
+    let store = Arc::new(RollbackStore::in_memory());
+    let registry = build_registry_with_rollback_store(&ctx, PolicyMode::AllowMutating, Arc::clone(&store));
+
+    // Ordered so sockets.routes.add precedes sockets.routes.delete and radio.wifi-profiles.delete runs last.
+    let cases: Vec<(&str, Value, bool)> = vec![
+        (
+            "sockets.ports.close",
+            json!({
+                "local_addr": "192.168.1.50",
+                "local_port": 54321,
+                "remote_addr": "93.184.216.34",
+                "remote_port": 443,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            false,
+        ),
+        (
+            "sockets.routes.add",
+            json!({
+                "destination": "10.99.0.0/16",
+                "next_hop": "192.168.1.1",
+                "interface_index": 12,
+                "metric": 42,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            true,
+        ),
+        (
+            "sockets.routes.delete",
+            json!({
+                "destination": "10.99.0.0/16",
+                "next_hop": "192.168.1.1",
+                "interface_index": 12,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            true,
+        ),
+        (
+            "lan.wol.send",
+            json!({
+                "mac": "00:11:22:33:44:55",
+                "broadcast_ip": "192.168.1.255",
+                "port": 9,
+                "repeat_count": 1,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            false,
+        ),
+        (
+            "lan.openfiles.close",
+            json!({
+                "file_id": 101,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            false,
+        ),
+        (
+            "osint.set-dns.apply",
+            json!({
+                "interface": "Ethernet",
+                "servers": ["9.9.9.9"],
+                "ipv6": false,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            true,
+        ),
+        (
+            "osint.net-profiles.disconnect",
+            json!({
+                "profile_name": "CorpNet.internal",
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            true,
+        ),
+        (
+            "osint.net-profiles.connect",
+            json!({
+                "profile_name": "CorpNet.internal",
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            true,
+        ),
+        (
+            "radio.wifi-profiles.set-order",
+            json!({
+                "profile_name": "CorpNet-5G",
+                "position": 1,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            true,
+        ),
+        (
+            "radio.wifi-profiles.toggle-auto",
+            json!({
+                "profile_name": "CorpNet-5G",
+                "auto_connect": false,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            true,
+        ),
+        (
+            "radio.wifi-profiles.delete",
+            json!({
+                "profile_name": "CorpNet-5G",
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            false,
+        ),
+        (
+            "radio.wifi-hosted.start",
+            json!({
+                "ssid": "Net2RustRollbackAP",
+                "max_peers": 6,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            true,
+        ),
+        (
+            "radio.wifi-hosted.stop",
+            json!({
+                "force": false,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+            true,
+        ),
+    ];
+
+    assert_eq!(cases.len(), EXPECTED_ACTION_COUNT);
+    for (cmd_id, args, expected_restorable) in cases {
+        let out = registry
+            .dispatch(cmd_id, &args)
+            .unwrap_or_else(|e| panic!("offline execution of '{cmd_id}' failed: {e:?}"));
+        let snap = &out["rollback_snapshot"];
+        assert!(snap.is_object(), "'{cmd_id}' missing rollback_snapshot object");
+        assert_eq!(snap["action"], json!(cmd_id));
+        assert_eq!(snap["restorable"], json!(expected_restorable), "'{cmd_id}' restorable");
+        assert!(
+            !snap["restore_hint"].as_str().unwrap_or("").is_empty(),
+            "'{cmd_id}' hint"
+        );
+        let snap_id = snap["snapshot_id"].as_str().expect("snapshot_id string");
+        let stored = store
+            .get(snap_id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("'{cmd_id}' snapshot '{snap_id}' not recorded in RollbackStore"));
+        assert_eq!(stored.action, cmd_id);
+        assert_eq!(stored.restorable, expected_restorable);
+    }
+
+    assert_eq!(store.len().unwrap(), EXPECTED_ACTION_COUNT);
 }
 
 #[test]
@@ -372,4 +577,35 @@ fn test_live_mcp_binary_tools_and_stdio_policy_gates() {
         .collect();
     assert_eq!(mut_lines.len(), 3);
     assert_eq!(mut_lines[2]["result"]["isError"], json!(false));
+
+    // DryRunOnly mode (even when combined with --allow-mutating): permits dry_run=true preview, denies live dry_run=false
+    let dry_only_payload = [
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"lan.wol.send","arguments":{"mac":"00:11:22:33:44:55","dry_run":true}}}).to_string(),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"lan.wol.send","arguments":{"mac":"00:11:22:33:44:55","confirm_destructive":true,"dry_run":false}}}).to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    let mut dry_child = Command::new(bin)
+        .args(["--offline", "--allow-mutating", "--dry-run-only"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn net2rust-mcp --offline --allow-mutating --dry-run-only");
+    dry_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(dry_only_payload.as_bytes())
+        .unwrap();
+    let dry_out = dry_child.wait_with_output().unwrap();
+    assert!(dry_out.status.success());
+    let dry_lines: Vec<Value> = String::from_utf8(dry_out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(dry_lines.len(), 2);
+    assert_eq!(dry_lines[0]["result"]["isError"], json!(false));
+    assert_eq!(dry_lines[1]["error"]["code"], json!(-32003));
 }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
-use guap_mcp::{ActionCommand, ActionRiskLevel, McpToolError};
+use guap_mcp::{ActionCommand, ActionRiskLevel, McpToolError, RollbackSnapshot, RollbackStore};
 use guap_table::{
     CellValue, ColumnDef, ColumnType, Row, SortDirection, TableData, TableError, TableProvider, TableQuery,
     TableSchema, apply_query,
@@ -27,20 +27,34 @@ pub fn wifi_providers(ctx: &NetContext, backend: Arc<dyn WlanBackend>) -> Vec<Ar
 }
 
 pub fn wifi_actions(backend: Arc<dyn WlanBackend>) -> Vec<Arc<dyn ActionCommand>> {
+    wifi_actions_with_rollback_store(backend, Arc::new(RollbackStore::in_memory()))
+}
+
+pub fn wifi_actions_with_rollback_store(
+    backend: Arc<dyn WlanBackend>,
+    store: Arc<RollbackStore>,
+) -> Vec<Arc<dyn ActionCommand>> {
     vec![
         Arc::new(SetProfileOrderAction {
             backend: Arc::clone(&backend),
+            rollback_store: Arc::clone(&store),
         }),
         Arc::new(DeleteProfileAction {
             backend: Arc::clone(&backend),
+            rollback_store: Arc::clone(&store),
         }),
         Arc::new(ToggleAutoConnectAction {
             backend: Arc::clone(&backend),
+            rollback_store: Arc::clone(&store),
         }),
         Arc::new(HostedNetworkStartAction {
             backend: Arc::clone(&backend),
+            rollback_store: Arc::clone(&store),
         }),
-        Arc::new(HostedNetworkStopAction { backend }),
+        Arc::new(HostedNetworkStopAction {
+            backend,
+            rollback_store: store,
+        }),
     ]
 }
 
@@ -702,6 +716,7 @@ fn optional_nonempty_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a st
 
 pub struct SetProfileOrderAction {
     backend: Arc<dyn WlanBackend>,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl ActionCommand for SetProfileOrderAction {
@@ -755,6 +770,28 @@ impl ActionCommand for SetProfileOrderAction {
                 ))
             })?;
 
+        let ordered_before: Vec<&str> = profiles
+            .iter()
+            .filter(|p| p.interface_guid.eq_ignore_ascii_case(&iface.guid))
+            .map(|p| p.profile_name.as_str())
+            .collect();
+        let snapshot = RollbackSnapshot::new(
+            self.command_id(),
+            format!("{}:{profile_name}", iface.guid),
+            json!({
+                "interface_guid": iface.guid,
+                "interface_name": iface.description,
+                "profile_name": profile_name,
+                "previous_position": existing.position,
+                "previous_order": ordered_before,
+            }),
+            format!(
+                "Invoke radio.wifi-profiles.set-order with interface_guid='{}', profile_name='{profile_name}', position={}",
+                iface.guid, existing.position
+            ),
+            true,
+        );
+
         if dry_run {
             return Ok(json!({
                 "command": self.command_id(),
@@ -766,11 +803,13 @@ impl ActionCommand for SetProfileOrderAction {
                     "profile_name": profile_name,
                     "current_position": existing.position,
                     "target_position": position,
-                }
+                },
+                "rollback_snapshot": snapshot,
             }));
         }
 
         self.backend.set_profile_position(&iface.guid, profile_name, position)?;
+        let recorded = self.rollback_store.record(snapshot)?;
 
         Ok(json!({
             "command": self.command_id(),
@@ -781,13 +820,15 @@ impl ActionCommand for SetProfileOrderAction {
                 "interface_name": iface.description,
                 "profile_name": profile_name,
                 "position": position,
-            }
+            },
+            "rollback_snapshot": recorded,
         }))
     }
 }
 
 pub struct DeleteProfileAction {
     backend: Arc<dyn WlanBackend>,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl ActionCommand for DeleteProfileAction {
@@ -833,6 +874,21 @@ impl ActionCommand for DeleteProfileAction {
                 ))
             })?;
 
+        let safe_xml = sanitize_wlan_profile_xml(&existing.sanitized_xml);
+        let snapshot = RollbackSnapshot::non_restorable(
+            self.command_id(),
+            format!("{}:{profile_name}", iface.guid),
+            json!({
+                "interface_guid": iface.guid,
+                "interface_name": iface.description,
+                "profile_name": existing.profile_name,
+                "position": existing.position,
+                "flags": existing.flags,
+                "sanitized_xml": safe_xml,
+            }),
+            "WLAN profile deletion cannot automatically restore redacted passphrases (R4 boundary); recreate the profile and re-enter credentials manually using captured metadata.",
+        );
+
         if dry_run {
             return Ok(json!({
                 "command": self.command_id(),
@@ -843,11 +899,13 @@ impl ActionCommand for DeleteProfileAction {
                     "interface_name": iface.description,
                     "profile_name": existing.profile_name,
                     "action": "delete_profile",
-                }
+                },
+                "rollback_snapshot": snapshot,
             }));
         }
 
         self.backend.delete_profile(&iface.guid, profile_name)?;
+        let recorded = self.rollback_store.record(snapshot)?;
 
         Ok(json!({
             "command": self.command_id(),
@@ -858,13 +916,15 @@ impl ActionCommand for DeleteProfileAction {
                 "interface_name": iface.description,
                 "profile_name": profile_name,
                 "deleted": true,
-            }
+            },
+            "rollback_snapshot": recorded,
         }))
     }
 }
 
 pub struct ToggleAutoConnectAction {
     backend: Arc<dyn WlanBackend>,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl ActionCommand for ToggleAutoConnectAction {
@@ -925,6 +985,23 @@ impl ActionCommand for ToggleAutoConnectAction {
         let target_auto = explicit_auto.unwrap_or(!current_auto);
         let target_mode = if target_auto { "auto" } else { "manual" };
 
+        let snapshot = RollbackSnapshot::new(
+            self.command_id(),
+            format!("{}:{profile_name}", iface.guid),
+            json!({
+                "interface_guid": iface.guid,
+                "interface_name": iface.description,
+                "profile_name": profile_name,
+                "previous_mode": current_meta.connection_mode,
+                "previous_auto_connect": current_auto,
+            }),
+            format!(
+                "Invoke radio.wifi-profiles.toggle-auto with interface_guid='{}', profile_name='{profile_name}', auto_connect={current_auto}",
+                iface.guid
+            ),
+            true,
+        );
+
         if dry_run {
             return Ok(json!({
                 "command": self.command_id(),
@@ -936,7 +1013,8 @@ impl ActionCommand for ToggleAutoConnectAction {
                     "profile_name": profile_name,
                     "current_mode": current_meta.connection_mode,
                     "target_mode": target_mode,
-                }
+                },
+                "rollback_snapshot": snapshot,
             }));
         }
 
@@ -945,6 +1023,7 @@ impl ActionCommand for ToggleAutoConnectAction {
             .set_profile_auto_connect(&iface.guid, profile_name, target_auto)?;
         let safe_xml = sanitize_wlan_profile_xml(&updated_sanitized);
         let updated_meta = parse_wlan_profile_xml(&safe_xml)?;
+        let recorded = self.rollback_store.record(snapshot)?;
 
         Ok(json!({
             "command": self.command_id(),
@@ -957,13 +1036,15 @@ impl ActionCommand for ToggleAutoConnectAction {
                 "previous_mode": current_meta.connection_mode,
                 "connection_mode": updated_meta.connection_mode,
                 "sanitized_xml": updated_meta.sanitized_xml,
-            }
+            },
+            "rollback_snapshot": recorded,
         }))
     }
 }
 
 pub struct HostedNetworkStartAction {
     backend: Arc<dyn WlanBackend>,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl ActionCommand for HostedNetworkStartAction {
@@ -1014,12 +1095,25 @@ impl ActionCommand for HostedNetworkStartAction {
             }
         };
 
+        let current_val = match self.backend.hosted_network_status() {
+            Ok(s) => serde_json::to_value(s).unwrap_or(Value::Null),
+            Err(NetError::NotSupported(msg)) => json!({ "state": "NotSupported", "detail": msg }),
+            Err(e) if dry_run => return Err(e.into()),
+            Err(_) => Value::Null,
+        };
+        let snapshot = RollbackSnapshot::new(
+            self.command_id(),
+            "wifi-hosted",
+            json!({
+                "previous_status": current_val,
+                "target_ssid": ssid,
+                "target_max_peers": max_peers,
+            }),
+            "Invoke radio.wifi-hosted.stop to return Wireless Hosted Network to Idle state.",
+            true,
+        );
+
         if dry_run {
-            let current = match self.backend.hosted_network_status() {
-                Ok(s) => serde_json::to_value(s).unwrap_or(Value::Null),
-                Err(NetError::NotSupported(msg)) => json!({ "state": "NotSupported", "detail": msg }),
-                Err(e) => return Err(e.into()),
-            };
             return Ok(json!({
                 "command": self.command_id(),
                 "dry_run": true,
@@ -1027,23 +1121,27 @@ impl ActionCommand for HostedNetworkStartAction {
                 "preview": {
                     "target_ssid": ssid,
                     "target_max_peers": max_peers,
-                    "current_status": current,
-                }
+                    "current_status": current_val,
+                },
+                "rollback_snapshot": snapshot,
             }));
         }
 
         let status = self.backend.start_hosted_network(ssid, max_peers)?;
+        let recorded = self.rollback_store.record(snapshot)?;
         Ok(json!({
             "command": self.command_id(),
             "dry_run": false,
             "applied": true,
             "result": status,
+            "rollback_snapshot": recorded,
         }))
     }
 }
 
 pub struct HostedNetworkStopAction {
     backend: Arc<dyn WlanBackend>,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl ActionCommand for HostedNetworkStopAction {
@@ -1075,29 +1173,59 @@ impl ActionCommand for HostedNetworkStopAction {
             Some(_) => return Err(McpToolError::InvalidParams("'force' must be a boolean".to_string())),
         };
 
+        let (current_val, restore_hint) = match self.backend.hosted_network_status() {
+            Ok(s) => {
+                let hint = match &s.ssid {
+                    Some(prev_ssid) if s.max_peers > 0 => format!(
+                        "Invoke radio.wifi-hosted.start with ssid='{prev_ssid}', max_peers={} to restart Wireless Hosted Network",
+                        s.max_peers
+                    ),
+                    _ => "Invoke radio.wifi-hosted.start to restart the Wireless Hosted Network.".to_string(),
+                };
+                (serde_json::to_value(s).unwrap_or(Value::Null), hint)
+            }
+            Err(NetError::NotSupported(msg)) => (
+                json!({ "state": "NotSupported", "detail": msg }),
+                "Invoke radio.wifi-hosted.start to restart the Wireless Hosted Network.".to_string(),
+            ),
+            Err(e) if dry_run => return Err(e.into()),
+            Err(_) => (
+                Value::Null,
+                "Invoke radio.wifi-hosted.start to restart the Wireless Hosted Network.".to_string(),
+            ),
+        };
+        let snapshot = RollbackSnapshot::new(
+            self.command_id(),
+            "wifi-hosted",
+            json!({
+                "previous_status": current_val,
+                "force": force,
+            }),
+            restore_hint,
+            true,
+        );
+
         if dry_run {
-            let current = match self.backend.hosted_network_status() {
-                Ok(s) => serde_json::to_value(s).unwrap_or(Value::Null),
-                Err(NetError::NotSupported(msg)) => json!({ "state": "NotSupported", "detail": msg }),
-                Err(e) => return Err(e.into()),
-            };
             return Ok(json!({
                 "command": self.command_id(),
                 "dry_run": true,
                 "applied": false,
                 "preview": {
                     "force": force,
-                    "current_status": current,
-                }
+                    "current_status": current_val,
+                },
+                "rollback_snapshot": snapshot,
             }));
         }
 
         let status = self.backend.stop_hosted_network(force)?;
+        let recorded = self.rollback_store.record(snapshot)?;
         Ok(json!({
             "command": self.command_id(),
             "dry_run": false,
             "applied": true,
             "result": status,
+            "rollback_snapshot": recorded,
         }))
     }
 }

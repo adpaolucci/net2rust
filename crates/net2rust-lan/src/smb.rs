@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use guap_mcp::{ActionCommand, ActionRiskLevel, McpToolError};
+use guap_mcp::{ActionCommand, ActionRiskLevel, McpToolError, RollbackSnapshot, RollbackStore};
 use guap_table::{
     CellValue, ColumnDef, ColumnType, Row, SortDirection, TableData, TableError, TableProvider, TableQuery,
     TableSchema, apply_query,
@@ -26,6 +26,14 @@ fn next_wnet_buf_u64s(current_u64s: usize, reported_bytes: usize) -> NetResult<u
         )));
     }
     Ok(needed_bytes.div_ceil(8))
+}
+
+#[cfg(any(windows, test))]
+fn bounded_struct_count(reported_count: usize, buf_bytes: usize, elem_size: usize) -> usize {
+    if elem_size == 0 {
+        return 0;
+    }
+    reported_count.min(buf_bytes / elem_size)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -432,8 +440,15 @@ mod win32_smb {
                 break;
             }
 
-            // SAFETY: `WNetEnumResourceW` wrote `count` `NETRESOURCEW` structs at start of `buf`.
-            let entries = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<NETRESOURCEW>(), count as usize) };
+            let buf_bytes = buf.len().saturating_mul(std::mem::size_of::<u64>());
+            let safe_count =
+                super::bounded_struct_count(count as usize, buf_bytes, std::mem::size_of::<NETRESOURCEW>());
+            if safe_count == 0 {
+                break;
+            }
+            // SAFETY: `buf` is 8-byte aligned (>= align_of::<NETRESOURCEW>()) and
+            // `safe_count * size_of::<NETRESOURCEW>() <= buf_bytes`.
+            let entries = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<NETRESOURCEW>(), safe_count) };
             for nr in entries {
                 if Instant::now() >= deadline || out.len() >= 512 {
                     break;
@@ -815,18 +830,71 @@ impl TableProvider for SmbOpenFilesProvider {
 pub struct OpenFilesCloseAction {
     ctx: NetContext,
     backend: Option<Arc<dyn OpenFilesBackend>>,
+    rollback_store: Arc<RollbackStore>,
 }
 
 impl OpenFilesCloseAction {
     pub fn new(ctx: NetContext) -> Self {
-        Self { ctx, backend: None }
+        Self {
+            ctx,
+            backend: None,
+            rollback_store: Arc::new(RollbackStore::in_memory()),
+        }
     }
 
     pub fn with_backend(ctx: NetContext, backend: Arc<dyn OpenFilesBackend>) -> Self {
         Self {
             ctx,
             backend: Some(backend),
+            rollback_store: Arc::new(RollbackStore::in_memory()),
         }
+    }
+
+    pub fn with_rollback_store(mut self, store: Arc<RollbackStore>) -> Self {
+        self.rollback_store = store;
+        self
+    }
+
+    fn capture_before_snapshot(&self, server: Option<&str>, file_id: u32) -> RollbackSnapshot {
+        let records = if let Some(backend) = &self.backend {
+            backend.enum_open_files(server).ok()
+        } else if self.ctx.is_offline() {
+            fixtures::load_open_file_records(&self.ctx).ok()
+        } else {
+            LiveWin32SmbBackend.enum_open_files(server).ok()
+        };
+
+        let matched = records.and_then(|list| {
+            list.into_iter().find(|r| {
+                r.file_id == u64::from(file_id)
+                    && server.is_none_or(|s| r.server.eq_ignore_ascii_case(s.trim_start_matches('\\')))
+            })
+        });
+
+        let target = format!("{}:file_id={file_id}", server.unwrap_or("localhost"));
+        let before_state = match matched {
+            Some(rec) => json!({
+                "found": true,
+                "file_id": rec.file_id,
+                "pathname": rec.pathname,
+                "username": rec.username,
+                "permissions": rec.permissions,
+                "locks": rec.locks,
+                "server": rec.server,
+            }),
+            None => json!({
+                "found": false,
+                "file_id": file_id,
+                "server": server,
+            }),
+        };
+
+        RollbackSnapshot::non_restorable(
+            "lan.openfiles.close",
+            target,
+            before_state,
+            "SMB handle closure (NetFileClose) is irreversible; the remote client must reopen the file.",
+        )
     }
 }
 
@@ -899,6 +967,8 @@ impl ActionCommand for OpenFilesCloseAction {
             }
         };
 
+        let snapshot = self.capture_before_snapshot(server.as_deref(), file_id);
+
         if dry_run {
             return Ok(json!({
                 "command": "lan.openfiles.close",
@@ -907,6 +977,7 @@ impl ActionCommand for OpenFilesCloseAction {
                 "closed": false,
                 "file_id": file_id,
                 "server": server,
+                "rollback_snapshot": snapshot,
             }));
         }
 
@@ -914,12 +985,14 @@ impl ActionCommand for OpenFilesCloseAction {
             backend
                 .close_open_file(server.as_deref(), file_id)
                 .map_err(McpToolError::from)?;
+            let recorded = self.rollback_store.record(snapshot)?;
             return Ok(json!({
                 "command": "lan.openfiles.close",
                 "dry_run": false,
                 "closed": true,
                 "file_id": file_id,
                 "server": server,
+                "rollback_snapshot": recorded,
             }));
         }
 
@@ -936,6 +1009,7 @@ impl ActionCommand for OpenFilesCloseAction {
                     "open file ID {file_id} not found in offline fixture"
                 )));
             }
+            let recorded = self.rollback_store.record(snapshot)?;
             return Ok(json!({
                 "command": "lan.openfiles.close",
                 "dry_run": false,
@@ -943,12 +1017,14 @@ impl ActionCommand for OpenFilesCloseAction {
                 "closed": true,
                 "file_id": file_id,
                 "server": server,
+                "rollback_snapshot": recorded,
             }));
         }
 
         let live = LiveWin32SmbBackend;
         live.close_open_file(server.as_deref(), file_id)
             .map_err(McpToolError::from)?;
+        let recorded = self.rollback_store.record(snapshot)?;
 
         Ok(json!({
             "command": "lan.openfiles.close",
@@ -956,6 +1032,7 @@ impl ActionCommand for OpenFilesCloseAction {
             "closed": true,
             "file_id": file_id,
             "server": server,
+            "rollback_snapshot": recorded,
         }))
     }
 }
@@ -1096,5 +1173,27 @@ mod tests {
             next_wnet_buf_u64s(2048, MAX_WNET_BUF_BYTES + 1),
             Err(NetError::Internal(_))
         ));
+
+        // Verify bounded_struct_count clamps overflowing/oversized counts safely
+        assert_eq!(bounded_struct_count(100, 128, 48), 2);
+        assert_eq!(bounded_struct_count(usize::MAX, 96, 48), 2);
+        assert_eq!(bounded_struct_count(5, 32, 48), 0);
+        assert_eq!(bounded_struct_count(5, 100, 0), 0);
+
+        // Verify RollbackStore captures non-restorable snapshot with pre-mutation file metadata
+        let store = Arc::new(RollbackStore::in_memory());
+        let rb_action =
+            OpenFilesCloseAction::with_backend(NetContext::live(), Arc::new(MockSmbBackend { deny_open_files: false }))
+                .with_rollback_store(Arc::clone(&store));
+        let preview = rb_action.execute(&json!({ "file_id": 42 }), true).unwrap();
+        assert_eq!(preview["rollback_snapshot"]["action"], "lan.openfiles.close");
+        assert_eq!(preview["rollback_snapshot"]["restorable"], false);
+        assert_eq!(preview["rollback_snapshot"]["before_state"]["username"], "alice");
+        assert!(store.is_empty().unwrap());
+
+        let applied = rb_action.execute(&json!({ "file_id": 42 }), false).unwrap();
+        let snap_id = applied["rollback_snapshot"]["snapshot_id"].as_str().unwrap();
+        assert_eq!(store.len().unwrap(), 1);
+        assert!(store.get(snap_id).unwrap().is_some());
     }
 }

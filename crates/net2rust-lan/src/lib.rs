@@ -18,7 +18,7 @@ pub mod wol;
 
 use std::sync::Arc;
 
-use guap_mcp::ActionCommand;
+use guap_mcp::{ActionCommand, RollbackStore};
 use guap_table::TableProvider;
 use net2rust_core::{DomainCrateExport, NetContext, ToolCategory, ToolDescriptor};
 
@@ -172,9 +172,13 @@ pub fn providers(ctx: &NetContext) -> Vec<Arc<dyn TableProvider>> {
 }
 
 pub fn actions(ctx: &NetContext) -> Vec<Arc<dyn ActionCommand>> {
+    actions_with_rollback_store(ctx, Arc::new(RollbackStore::in_memory()))
+}
+
+pub fn actions_with_rollback_store(ctx: &NetContext, store: Arc<RollbackStore>) -> Vec<Arc<dyn ActionCommand>> {
     vec![
-        Arc::new(WolSendAction::new(ctx.clone())),
-        Arc::new(OpenFilesCloseAction::new(ctx.clone())),
+        Arc::new(WolSendAction::new(ctx.clone()).with_rollback_store(Arc::clone(&store))),
+        Arc::new(OpenFilesCloseAction::new(ctx.clone()).with_rollback_store(store)),
     ]
 }
 

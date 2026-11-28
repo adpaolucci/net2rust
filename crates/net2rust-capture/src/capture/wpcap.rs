@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use libloading::Library;
 use net2rust_core::{NetError, NetResult};
 
@@ -93,32 +93,40 @@ fn load_wpcap_library_handle() -> NetResult<Library> {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
         let npcap_path = sys_root.join(r"System32\Npcap\wpcap.dll");
+        let system32_path = sys_root.join(r"System32\wpcap.dll");
 
+        let mut last_err = None;
         if npcap_path.exists() {
-            // SAFETY: Loading Npcap's wpcap.dll using explicit System32 + DLL load dir flags avoids CWD hijacking.
-            if let Ok(lib) = unsafe {
+            // SAFETY: Loading Npcap's wpcap.dll from explicit %SystemRoot%\System32\Npcap with
+            // System32 + DLL load dir flags avoids CWD/PATH DLL search-order hijacking (CWE-427).
+            match unsafe {
                 libloading::os::windows::Library::load_with_flags(
                     &npcap_path,
                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
                 )
             } {
-                return Ok(lib.into());
+                Ok(lib) => return Ok(lib.into()),
+                Err(e) => last_err = Some(e),
             }
         }
 
-        // SAFETY: System32-restricted search for wpcap.dll.
-        if let Ok(lib) =
-            unsafe { libloading::os::windows::Library::load_with_flags("wpcap.dll", LOAD_LIBRARY_SEARCH_SYSTEM32) }
-        {
-            return Ok(lib.into());
+        if system32_path.exists() {
+            // SAFETY: Loading wpcap.dll from explicit %SystemRoot%\System32 with System32-restricted
+            // search flags avoids CWD/PATH DLL search-order hijacking (CWE-427).
+            match unsafe {
+                libloading::os::windows::Library::load_with_flags(&system32_path, LOAD_LIBRARY_SEARCH_SYSTEM32)
+            } {
+                Ok(lib) => return Ok(lib.into()),
+                Err(e) => last_err = Some(e),
+            }
         }
 
-        // SAFETY: Standard fallback lookup for wpcap.dll.
-        unsafe { Library::new("wpcap.dll") }.map_err(|e| {
-            NetError::DriverUnavailable(format!(
-                "Npcap (wpcap.dll) is not installed or could not be loaded ({e}); use NDIS ETW or --offline"
-            ))
-        })
+        let detail = last_err
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "wpcap.dll not found in System32\\Npcap or System32".to_string());
+        Err(NetError::DriverUnavailable(format!(
+            "Npcap (wpcap.dll) is not installed or could not be loaded from System32 ({detail}); use NDIS ETW or --offline"
+        )))
     }
 
     #[cfg(not(windows))]
@@ -128,6 +136,24 @@ fn load_wpcap_library_handle() -> NetResult<Library> {
             .or_else(|_| unsafe { Library::new("libpcap.so") })
             .map_err(|e| NetError::DriverUnavailable(format!("wpcap/libpcap unavailable: {e}")))
     }
+}
+
+fn checked_snaplen(raw: u32) -> NetResult<c_int> {
+    if raw == 0 {
+        return Ok(65_535);
+    }
+    c_int::try_from(raw)
+        .map_err(|_| NetError::InvalidInput(format!("snaplen {raw} exceeds maximum signed C int ({})", c_int::MAX)))
+}
+
+fn pcap_timestamp(tv_sec: c_long, tv_usec: c_long) -> Option<DateTime<Utc>> {
+    #[allow(clippy::useless_conversion)]
+    let secs = i64::from(tv_sec);
+    #[allow(clippy::useless_conversion)]
+    let usecs = i64::from(tv_usec);
+    let us = u32::try_from(usecs).ok().filter(|&u| u < 1_000_000)?;
+    let nanos = us.checked_mul(1_000)?;
+    DateTime::from_timestamp(secs, nanos)
 }
 
 impl WpcapLibrary {
@@ -308,7 +334,7 @@ pub fn capture_live(req: &CaptureRequest, timeout: Duration) -> NetResult<Vec<Ca
         ptr,
     };
 
-    let snaplen = if req.snaplen == 0 { 65535 } else { req.snaplen as c_int };
+    let snaplen = checked_snaplen(req.snaplen)?;
     // SAFETY: Valid `pcap_t` handle prior to `pcap_activate`.
     unsafe {
         (lib.pcap_set_snaplen)(handle.ptr, snaplen);
@@ -367,9 +393,7 @@ pub fn capture_live(req: &CaptureRequest, timeout: Duration) -> NetResult<Vec<Ca
                 let hdr = unsafe { &*pkt_hdr };
                 let cap_len = hdr.caplen as usize;
                 let data = unsafe { std::slice::from_raw_parts(pkt_data, cap_len) }.to_vec();
-                #[allow(clippy::useless_conversion)]
-                let tv_sec = i64::from(hdr.ts.tv_sec);
-                let ts = DateTime::from_timestamp(tv_sec, (hdr.ts.tv_usec.max(0) as u32) * 1_000);
+                let ts = pcap_timestamp(hdr.ts.tv_sec, hdr.ts.tv_usec);
                 packets.push(CapturedPacket {
                     packet_no,
                     timestamp: ts,
@@ -388,4 +412,22 @@ pub fn capture_live(req: &CaptureRequest, timeout: Duration) -> NetResult<Vec<Ca
     }
 
     Ok(packets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_checked_snaplen_and_pcap_timestamp_bounds() {
+        assert_eq!(checked_snaplen(0).unwrap(), 65_535);
+        assert_eq!(checked_snaplen(1514).unwrap(), 1514);
+        assert!(matches!(checked_snaplen(u32::MAX), Err(NetError::InvalidInput(_))));
+
+        assert!(pcap_timestamp(1_700_000_000, 999_999).is_some());
+        assert!(pcap_timestamp(1_700_000_000, 0).is_some());
+        assert!(pcap_timestamp(1_700_000_000, -1).is_none());
+        assert!(pcap_timestamp(1_700_000_000, 1_000_000).is_none());
+        assert!(pcap_timestamp(1_700_000_000, c_long::MAX).is_none());
+    }
 }

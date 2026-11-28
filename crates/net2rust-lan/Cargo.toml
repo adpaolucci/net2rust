@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "11 LAN ping, GeoIP traceroute, ARP/NetBIOS scan, SMB shares/open-files, and Wake-on-LAN tools for net2rust"
 
 [dependencies]

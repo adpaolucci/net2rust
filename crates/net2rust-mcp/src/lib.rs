@@ -13,6 +13,7 @@ use net2rust_core::{NetContext, ToolDescriptor};
 
 pub use guap_mcp::{
     ActionCommand, ActionRiskLevel, JsonRpcError, MCP_PROTOCOL_VERSION, McpServerRegistry, McpToolError, PolicyMode,
+    RollbackSnapshot, RollbackStore,
 };
 
 pub const EXPECTED_PROVIDER_COUNT: usize = 55;
@@ -40,21 +41,33 @@ pub fn all_providers(ctx: &NetContext) -> Vec<Arc<dyn TableProvider>> {
 }
 
 pub fn all_actions(ctx: &NetContext) -> Vec<Arc<dyn ActionCommand>> {
-    net2rust_sockets::actions(ctx)
+    all_actions_with_rollback_store(ctx, Arc::new(RollbackStore::in_memory()))
+}
+
+pub fn all_actions_with_rollback_store(ctx: &NetContext, store: Arc<RollbackStore>) -> Vec<Arc<dyn ActionCommand>> {
+    net2rust_sockets::actions_with_rollback_store(ctx, Arc::clone(&store))
         .into_iter()
         .chain(net2rust_capture::actions(ctx))
-        .chain(net2rust_lan::actions(ctx))
-        .chain(net2rust_osint::actions(ctx))
-        .chain(net2rust_radio::actions(ctx))
+        .chain(net2rust_lan::actions_with_rollback_store(ctx, Arc::clone(&store)))
+        .chain(net2rust_osint::actions_with_rollback_store(ctx, Arc::clone(&store)))
+        .chain(net2rust_radio::actions_with_rollback_store(ctx, store))
         .collect()
 }
 
 pub fn build_registry(ctx: &NetContext, policy: PolicyMode) -> McpServerRegistry {
+    build_registry_with_rollback_store(ctx, policy, Arc::new(RollbackStore::in_memory()))
+}
+
+pub fn build_registry_with_rollback_store(
+    ctx: &NetContext,
+    policy: PolicyMode,
+    store: Arc<RollbackStore>,
+) -> McpServerRegistry {
     let mut registry = McpServerRegistry::new(policy).with_server_info("net2rust-mcp", env!("CARGO_PKG_VERSION"));
     for provider in all_providers(ctx) {
         registry.register_table(provider);
     }
-    for action in all_actions(ctx) {
+    for action in all_actions_with_rollback_store(ctx, store) {
         registry.register_action(action);
     }
     registry

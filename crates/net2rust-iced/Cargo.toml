@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Cross-platform Iced 0.14 GUI console for net2rust via guap-gui-iced"
 
 [[bin]]

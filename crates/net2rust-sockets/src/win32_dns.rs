@@ -2,10 +2,12 @@ use std::ffi::c_void;
 
 use net2rust_core::{NetError, NetResult};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, FreeLibrary, GetLastError, HMODULE};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::core::{PWSTR, s, w};
 
 use crate::model::RawDnsCacheEntry;
+
+const DNS_FREE_FLAT: i32 = 0;
 
 #[repr(C)]
 struct DnsCacheEntryRaw {
@@ -38,16 +40,29 @@ struct DnsListGuard {
 
 impl Drop for DnsListGuard {
     fn drop(&mut self) {
-        if !self.head.is_null() {
-            // DnsFreeRecordList = 1
-            unsafe { (self.free_fn)(self.head.cast::<c_void>(), 1) };
+        let mut cur = self.head;
+        let mut steps = 0usize;
+        while !cur.is_null() && steps < 100_000 {
+            steps += 1;
+            // SAFETY: `cur` is a valid `DNS_CACHE_ENTRY` node returned by `DnsGetCacheDataTable`.
+            // Read `next` and `name` prior to freeing `cur`.
+            let (next, name) = unsafe { ((*cur).next, (*cur).name) };
+            if !name.is_null() {
+                // SAFETY: Each `DNS_CACHE_ENTRY::pszName` is a separate flat allocation from `dnsapi.dll`.
+                unsafe { (self.free_fn)(name.0.cast::<c_void>(), DNS_FREE_FLAT) };
+            }
+            // SAFETY: Each `DNS_CACHE_ENTRY` node is a flat allocation freed via `DnsFreeFlat` (0),
+            // avoiding type confusion with larger `DNS_RECORDW` structs under `DnsFreeRecordList` (1).
+            unsafe { (self.free_fn)(cur.cast::<c_void>(), DNS_FREE_FLAT) };
+            cur = next;
         }
+        self.head = std::ptr::null_mut();
     }
 }
 
 /// Dynamically load `dnsapi.dll` and read the local Windows DNS resolver cache via `DnsGetCacheDataTable`.
 pub fn query_dns_cache_table() -> NetResult<Vec<RawDnsCacheEntry>> {
-    let module = unsafe { LoadLibraryW(w!("dnsapi.dll")) }
+    let module = unsafe { LoadLibraryExW(w!("dnsapi.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
         .map_err(|e| NetError::DriverUnavailable(format!("failed to load dnsapi.dll: {e}")))?;
     let _lib_guard = LibraryGuard(module);
 

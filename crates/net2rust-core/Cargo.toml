@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Core error types, execution context, domain traits, MAC/CIDR/packet primitives, and R4 safety sanitizers for net2rust"
 
 [dependencies]

@@ -6,6 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+publish = false
 description = "Structured export and SHA-256/512 Merkle chain-of-custody reporting for net2rust"
 
 [dependencies]

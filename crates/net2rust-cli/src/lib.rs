@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
-use guap_mcp::{ActionCommand, McpServerRegistry, PolicyMode};
+use guap_mcp::{ActionCommand, McpServerRegistry, PolicyMode, RollbackStore};
 use guap_table::{GuapQuery, SortDirection, TableData, TableProvider, TableQuery, TableSchema};
 use net2rust_core::{NetContext, OfflineConfig, ToolCategory, ToolDescriptor};
 use net2rust_report::{
@@ -79,6 +79,10 @@ pub struct Cli {
     /// Preview mutating ActionCommands without applying OS/network changes
     #[arg(long, global = true)]
     pub dry_run: bool,
+
+    /// Enforce DryRunOnly policy mode (permits dry_run=true previews, blocks live mutations even with --allow-mutating)
+    #[arg(long, global = true)]
+    pub dry_run_only: bool,
 
     /// Tracing log level written to stderr (trace, debug, info, warn, error)
     #[arg(long, global = true, default_value = "warn", value_name = "LEVEL")]
@@ -415,6 +419,9 @@ pub struct McpArgs {
     /// Allow mutating ActionCommands (still requires confirm_destructive=true per call)
     #[arg(long)]
     pub allow_mutating: bool,
+    /// Enforce DryRunOnly policy mode (takes precedence over --allow-mutating)
+    #[arg(long)]
+    pub dry_run_only: bool,
 }
 
 #[derive(Debug, Args)]
@@ -495,12 +502,13 @@ pub fn all_providers(ctx: &NetContext) -> Vec<Arc<dyn TableProvider>> {
 }
 
 pub fn all_actions(ctx: &NetContext) -> Vec<Arc<dyn ActionCommand>> {
-    net2rust_sockets::actions(ctx)
+    let store = Arc::new(RollbackStore::in_memory());
+    net2rust_sockets::actions_with_rollback_store(ctx, Arc::clone(&store))
         .into_iter()
         .chain(net2rust_capture::actions(ctx))
-        .chain(net2rust_lan::actions(ctx))
-        .chain(net2rust_osint::actions(ctx))
-        .chain(net2rust_radio::actions(ctx))
+        .chain(net2rust_lan::actions_with_rollback_store(ctx, Arc::clone(&store)))
+        .chain(net2rust_osint::actions_with_rollback_store(ctx, Arc::clone(&store)))
+        .chain(net2rust_radio::actions_with_rollback_store(ctx, store))
         .collect()
 }
 
@@ -606,15 +614,11 @@ fn dispatch_mutating_action(
     cmd_id: &str,
     mut args: Map<String, Value>,
 ) -> anyhow::Result<()> {
-    let policy = if cli.allow_mutating {
-        PolicyMode::AllowMutating
-    } else {
-        PolicyMode::ReadOnlyOnly
-    };
-    if cli.allow_mutating {
+    let policy = PolicyMode::from_flags(cli.allow_mutating, cli.dry_run_only);
+    if policy == PolicyMode::AllowMutating {
         args.insert("confirm_destructive".to_string(), json!(true));
     }
-    if cli.dry_run {
+    if cli.dry_run || cli.dry_run_only {
         args.insert("dry_run".to_string(), json!(true));
     }
 
@@ -874,11 +878,10 @@ fn run_radio(cli: &Cli, ctx: &NetContext, sub: &RadioSub) -> anyhow::Result<()> 
 }
 
 fn run_mcp(cli: &Cli, ctx: &NetContext, args: &McpArgs) -> anyhow::Result<()> {
-    let policy = if cli.allow_mutating || args.allow_mutating {
-        PolicyMode::AllowMutating
-    } else {
-        PolicyMode::ReadOnlyOnly
-    };
+    let policy = PolicyMode::from_flags(
+        cli.allow_mutating || args.allow_mutating,
+        cli.dry_run_only || args.dry_run_only,
+    );
     let registry = build_mcp_registry(ctx, policy);
     if args.tools {
         println!("{}", serde_json::to_string_pretty(&registry.list_tools())?);

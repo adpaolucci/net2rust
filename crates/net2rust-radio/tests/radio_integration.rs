@@ -225,20 +225,34 @@ fn test_mcp_policy_gate_enforces_readonly_vs_allow_mutating() {
         .unwrap_err();
     assert_eq!(err.code, guap_mcp::JsonRpcError::POLICY_DENIED);
 
+    let shared_backend = Arc::new(OfflineMockRadioBackend::default());
     let mut rw_registry = McpServerRegistry::new(PolicyMode::AllowMutating);
-    for a in actions(&ctx) {
+    for a in actions_with_backend(Arc::clone(&shared_backend) as _) {
         rw_registry.register_action(a);
     }
-    // Missing confirm_destructive still denied
+    // Missing confirm_destructive with dry_run=false MUST be denied (-32003) with 0 mutations
     let err2 = rw_registry
+        .dispatch(
+            "radio.wifi-profiles.delete",
+            &json!({ "profile_name": "CorpNet-5G", "dry_run": false }),
+        )
+        .unwrap_err();
+    assert_eq!(err2.code, guap_mcp::JsonRpcError::POLICY_DENIED);
+    assert!(shared_backend.mutation_log().is_empty());
+
+    // Missing confirm_destructive with dry_run=true MUST succeed as a safe preview (0 mutations)
+    let preview = rw_registry
         .dispatch(
             "radio.wifi-profiles.delete",
             &json!({ "profile_name": "CorpNet-5G", "dry_run": true }),
         )
-        .unwrap_err();
-    assert_eq!(err2.code, guap_mcp::JsonRpcError::POLICY_DENIED);
+        .unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["applied"], false);
+    assert!(preview["rollback_snapshot"].is_object());
+    assert!(shared_backend.mutation_log().is_empty());
 
-    // With confirm_destructive + dry_run succeeds
+    // With confirm_destructive + dry_run succeeds with 0 mutations
     let ok = rw_registry
         .dispatch(
             "radio.wifi-profiles.delete",
@@ -246,6 +260,8 @@ fn test_mcp_policy_gate_enforces_readonly_vs_allow_mutating() {
         )
         .unwrap();
     assert_eq!(ok["dry_run"], true);
+    assert_eq!(ok["applied"], false);
+    assert!(shared_backend.mutation_log().is_empty());
 }
 
 #[test]

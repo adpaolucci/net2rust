@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use guap_mcp::ActionCommand;
+use guap_mcp::{ActionCommand, RollbackStore};
 use guap_table::TableProvider;
 use net2rust_core::{DomainCrateExport, ExecutionMode, NetContext, ToolCategory, ToolDescriptor};
 
@@ -199,8 +199,20 @@ pub fn actions(ctx: &NetContext) -> Vec<Arc<dyn ActionCommand>> {
     actions_with_backend(wlan_backend)
 }
 
+pub fn actions_with_rollback_store(ctx: &NetContext, store: Arc<RollbackStore>) -> Vec<Arc<dyn ActionCommand>> {
+    let wlan_backend = build_wlan_backend(ctx);
+    wifi_tools::wifi_actions_with_rollback_store(wlan_backend, store)
+}
+
 pub fn actions_with_backend(wlan_backend: Arc<dyn WlanBackend>) -> Vec<Arc<dyn ActionCommand>> {
     wifi_tools::wifi_actions(wlan_backend)
+}
+
+pub fn actions_with_backend_and_rollback_store(
+    wlan_backend: Arc<dyn WlanBackend>,
+    store: Arc<RollbackStore>,
+) -> Vec<Arc<dyn ActionCommand>> {
+    wifi_tools::wifi_actions_with_rollback_store(wlan_backend, store)
 }
 
 #[cfg(test)]

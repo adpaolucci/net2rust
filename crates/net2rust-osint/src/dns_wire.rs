@@ -306,7 +306,9 @@ pub fn decode_dns_response(packet: &[u8], expected_id: u16) -> NetResult<DnsMess
     let arcount = u16::from_be_bytes([packet[10], packet[11]]) as usize;
 
     let mut offset = 12usize;
-    let mut questions = Vec::with_capacity(qdcount);
+    // Minimum DNS question on the wire is 5 bytes: 1-byte root label + QTYPE(2) + QCLASS(2).
+    let max_questions = packet.len().saturating_sub(offset) / 5;
+    let mut questions = Vec::with_capacity(qdcount.min(max_questions));
     for _ in 0..qdcount {
         let (qname, next) = decode_name(packet, offset)?;
         if next + 4 > packet.len() {
@@ -336,7 +338,9 @@ pub fn decode_dns_response(packet: &[u8], expected_id: u16) -> NetResult<DnsMess
 }
 
 fn decode_rr_section(packet: &[u8], offset: &mut usize, count: usize) -> NetResult<Vec<DnsResourceRecord>> {
-    let mut records = Vec::with_capacity(count);
+    // Minimum DNS RR on the wire is 11 bytes: 1-byte root label + TYPE(2)+CLASS(2)+TTL(4)+RDLENGTH(2).
+    let max_records = packet.len().saturating_sub(*offset) / 11;
+    let mut records = Vec::with_capacity(count.min(max_records));
     for _ in 0..count {
         let (name, next) = decode_name(packet, *offset)?;
         if next + 10 > packet.len() {
@@ -519,5 +523,34 @@ pub fn rcode_description(rcode: u8) -> &'static str {
         4 => "NOTIMP",
         5 => "REFUSED",
         _ => "OTHER",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decode_dns_response_caps_preallocation_on_inflated_header_counts() {
+        // 12-byte response header claiming 65,535 questions and 65,535 answers/authorities/additionals.
+        let crafted = [
+            0x12, 0x34, // ID
+            0x81, 0x80, // QR=1, RD=1, RA=1
+            0xFF, 0xFF, // QDCOUNT=65535
+            0xFF, 0xFF, // ANCOUNT=65535
+            0xFF, 0xFF, // NSCOUNT=65535
+            0xFF, 0xFF, // ARCOUNT=65535
+        ];
+        assert!(matches!(
+            decode_dns_response(&crafted, 0x1234),
+            Err(NetError::ParseError(_))
+        ));
+
+        // 0 questions, 65,535 answers on a 12-byte packet -> decode_rr_section caps capacity to 0.
+        let crafted_rr = [0x12, 0x34, 0x81, 0x80, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+        assert!(matches!(
+            decode_dns_response(&crafted_rr, 0x1234),
+            Err(NetError::ParseError(_))
+        ));
     }
 }

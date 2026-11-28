@@ -22,443 +22,347 @@
     "Policy-gated MCP JSON-RPC 2.0 stdio server (55 read-only TableProviders + 13 mutating ActionCommands)",
     "CSV/TSV/JSON/JSONL/HTML/Markdown exports with SHA-256/512 Merkle chain of custody"
   ],
-  "domainCrates": [
-    {
-      "crate": "net2rust-sockets",
-      "group": "sockets",
-      "toolCount": 13
-    },
-    {
-      "crate": "net2rust-capture",
-      "group": "capture",
-      "toolCount": 11
-    },
-    {
-      "crate": "net2rust-lan",
-      "group": "lan",
-      "toolCount": 11
-    },
-    {
-      "crate": "net2rust-osint",
-      "group": "osint",
-      "toolCount": 10
-    },
-    {
-      "crate": "net2rust-radio",
-      "group": "radio",
-      "toolCount": 10
-    }
-  ],
+  "mcp_tools_count": 68,
   "tools": [
     {
       "id": "sockets.ports",
-      "crate": "net2rust-sockets",
-      "title": "Active TCP/UDP Ports",
-      "mutatingAction": true
+      "readOnly": true,
+      "summary": "Active TCP/UDP sockets, listening ports, and owning processes"
     },
     {
       "id": "sockets.tcplog",
-      "crate": "net2rust-sockets",
-      "title": "TCP Connection Log",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "TCP connection open, close, and listen transition log"
     },
     {
       "id": "sockets.live",
-      "crate": "net2rust-sockets",
-      "title": "Live TCP/UDP Monitor",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Live ETW Kernel-Network TCP/UDP activity monitor"
     },
     {
       "id": "sockets.app-net",
-      "crate": "net2rust-sockets",
-      "title": "Application Network Counters",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Per-application TCP/UDP network byte and packet counters"
     },
     {
       "id": "sockets.proc-tcp",
-      "crate": "net2rust-sockets",
-      "title": "Process TCP/UDP Summary",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Per-process TCP/UDP connection state summary and throughput"
     },
     {
       "id": "sockets.tcp-errors",
-      "crate": "net2rust-sockets",
-      "title": "TCP Connect Problems",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "TCP connection timeouts, refusals, resets, and retransmissions"
     },
     {
       "id": "sockets.dns-log",
-      "crate": "net2rust-sockets",
-      "title": "DNS Lookup Log",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Windows DNS client resolver cache and ETW lookup log"
     },
     {
       "id": "sockets.counters",
-      "crate": "net2rust-sockets",
-      "title": "Protocol Stack Counters",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "IPv4/IPv6, TCP, UDP, and ICMP protocol stack counters"
     },
     {
       "id": "sockets.adapter-watch",
-      "crate": "net2rust-sockets",
-      "title": "Network Adapter Monitor",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Network adapter link speed, throughput, errors, and discards monitor"
     },
     {
       "id": "sockets.interfaces",
-      "crate": "net2rust-sockets",
-      "title": "Network Interfaces",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Network interfaces, IPv4/IPv6 addresses, gateways, DNS, and DHCP state"
     },
     {
       "id": "sockets.routes",
-      "crate": "net2rust-sockets",
-      "title": "IP Routing Table",
-      "mutatingAction": true
+      "readOnly": true,
+      "summary": "IPv4 and IPv6 routing table with metrics and next-hop gateways"
     },
     {
       "id": "sockets.neighbors",
-      "crate": "net2rust-sockets",
-      "title": "IP Neighbors (ARP/NDP)",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "IPv4 ARP and IPv6 NDP neighbor cache table"
     },
     {
       "id": "sockets.paths",
-      "crate": "net2rust-sockets",
-      "title": "IP Path Table",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "OS IP path table with next-hop RTT, MTU, and reachability"
     },
     {
       "id": "capture.sniff",
-      "crate": "net2rust-capture",
-      "title": "Packet & Stream Summary",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Packet and stream summary across NDIS ETW, optional Npcap, and offline PCAP/PCAPNG/ETL"
     },
     {
       "id": "capture.traffic",
-      "crate": "net2rust-capture",
-      "title": "Aggregated Traffic Flows",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Aggregated network traffic flows with byte and packet totals"
     },
     {
       "id": "capture.http",
-      "crate": "net2rust-capture",
-      "title": "HTTP Header Metadata",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "HTTP request and response header metadata with R4 credential redaction"
     },
     {
       "id": "capture.dns",
-      "crate": "net2rust-capture",
-      "title": "DNS Queries & Responses",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Passive DNS queries, answers, TTLs, and response latencies"
     },
     {
       "id": "capture.dhcp",
-      "crate": "net2rust-capture",
-      "title": "DHCPv4 Lease Transactions",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "BOOTP and DHCPv4 lease transaction dissector"
     },
     {
       "id": "capture.mdns",
-      "crate": "net2rust-capture",
-      "title": "Multicast DNS & DNS-SD",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Multicast DNS (mDNS) and DNS-SD service discovery listener"
     },
     {
       "id": "capture.whois-lan",
-      "crate": "net2rust-capture",
-      "title": "Passive LAN Host Discovery",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Passive LAN host discovery from ARP, DHCP, and broadcast frames"
     },
     {
       "id": "capture.cookies",
-      "crate": "net2rust-capture",
-      "title": "HTTP Cookie Metadata",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "HTTP cookie metadata with R4 session token redaction"
     },
     {
       "id": "capture.website",
-      "crate": "net2rust-capture",
-      "title": "Reconstructed HTTP Assets",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Reconstructed static HTTP asset URLs and content-type metadata"
     },
     {
       "id": "capture.latency",
-      "crate": "net2rust-capture",
-      "title": "Passive TCP Handshake RTT",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Passive TCP SYN to SYN-ACK handshake RTT measurement"
     },
     {
       "id": "capture.wifi-mon",
-      "crate": "net2rust-capture",
-      "title": "802.11 RadioTap & Beacon Monitor",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "802.11 RadioTap, beacon, and probe frame channel analyzer"
     },
     {
       "id": "lan.ping",
-      "crate": "net2rust-lan",
-      "title": "Multi-Host Ping Monitor",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Concurrent multi-host ICMP and TCP ping monitor"
     },
     {
       "id": "lan.trace",
-      "crate": "net2rust-lan",
-      "title": "GeoIP Traceroute",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "ICMP traceroute with offline GeoIP and ASN enrichment"
     },
     {
       "id": "lan.scan",
-      "crate": "net2rust-lan",
-      "title": "Subnet Host & Port Scanner",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Subnet host and TCP port scanner combining ARP, ICMP, NetBIOS, and DNS"
     },
     {
       "id": "lan.wnetwatcher",
-      "crate": "net2rust-lan",
-      "title": "LAN Device ARP Inventory",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "LAN device ARP inventory with OUI vendor and reverse DNS resolution"
     },
     {
       "id": "lan.connect-log",
-      "crate": "net2rust-lan",
-      "title": "LAN Host Arrival & Departure Log",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "LAN host arrival and departure diff logger"
     },
     {
       "id": "lan.wol",
-      "crate": "net2rust-lan",
-      "title": "Wake-on-LAN Host Inventory",
-      "mutatingAction": true
+      "readOnly": true,
+      "summary": "Wake-on-LAN host inventory with MAC addresses and broadcast targets"
     },
     {
       "id": "lan.netbios",
-      "crate": "net2rust-lan",
-      "title": "NetBIOS NBSTAT Scanner",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "UDP 137 NetBIOS NBSTAT computer name and workgroup scanner"
     },
     {
       "id": "lan.shares",
-      "crate": "net2rust-lan",
-      "title": "SMB & WNet Shared Resources",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "SMB and WNet shared folder enumerator"
     },
     {
       "id": "lan.openfiles",
-      "crate": "net2rust-lan",
-      "title": "SMB Server Open Files",
-      "mutatingAction": true
+      "readOnly": true,
+      "summary": "SMB server open files inspector via NetFileEnum"
     },
     {
       "id": "lan.resolve",
-      "crate": "net2rust-lan",
-      "title": "Parallel DNS & MAC OUI Resolver",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Parallel DNS forward/reverse and IEEE MAC OUI resolver"
     },
     {
       "id": "lan.speedtest",
-      "crate": "net2rust-lan",
-      "title": "HTTP/HTTPS Download Throughput",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Multi-target HTTP/HTTPS download throughput benchmark"
     },
     {
       "id": "osint.ipnet",
-      "crate": "net2rust-osint",
-      "title": "RIR WHOIS / RDAP IP Ownership",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "RIR WHOIS and RDAP IP address block ownership lookup"
     },
     {
       "id": "osint.whosip",
-      "crate": "net2rust-osint",
-      "title": "IP WHOIS & Referral Chasing",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "IP WHOIS and referral chasing with ASN metadata"
     },
     {
       "id": "osint.ipoffline",
-      "crate": "net2rust-osint",
-      "title": "Embedded GeoIP & ASN Lookup",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Embedded offline GeoIP country and ASN CIDR lookup"
     },
     {
       "id": "osint.whois-domain",
-      "crate": "net2rust-osint",
-      "title": "Domain WHOIS & RDAP",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "IANA and registrar domain WHOIS and RDAP lookup"
     },
     {
       "id": "osint.whoiscl",
-      "crate": "net2rust-osint",
-      "title": "Batch WHOIS Query Runner",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Batch WHOIS query runner for domains and IP addresses"
     },
     {
       "id": "osint.dns",
-      "crate": "net2rust-osint",
-      "title": "RFC 1035 DNS Record Resolver",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Direct RFC 1035 DNS record resolver with UDP-to-TCP fallback"
     },
     {
       "id": "osint.hosting",
-      "crate": "net2rust-osint",
-      "title": "Domain Infrastructure & Hosting Profiler",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Aggregated domain infrastructure, DNS, ASN, and hosting profiler"
     },
     {
       "id": "osint.oui",
-      "crate": "net2rust-osint",
-      "title": "IEEE MAC OUI Vendor Lookup",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Embedded offline IEEE MAC OUI vendor lookup"
     },
     {
       "id": "osint.set-dns",
-      "crate": "net2rust-osint",
-      "title": "Interface DNS Configuration",
-      "mutatingAction": true
+      "readOnly": true,
+      "summary": "Interface IPv4/IPv6 DNS configuration inspector"
     },
     {
       "id": "osint.net-profiles",
-      "crate": "net2rust-osint",
-      "title": "Windows NetworkList Profiles",
-      "mutatingAction": true
+      "readOnly": true,
+      "summary": "Windows NetworkList profile and connectivity inspector"
     },
     {
       "id": "radio.wifi-info",
-      "crate": "net2rust-radio",
-      "title": "Wi-Fi BSS & Information Elements",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "802.11 Wi-Fi BSS and Information Elements scanner (zero key extraction)"
     },
     {
       "id": "radio.wifi-scan",
-      "crate": "net2rust-radio",
-      "title": "Wireless Network Availability Scanner",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Wireless network availability and signal quality scanner"
     },
     {
       "id": "radio.wifi-console",
-      "crate": "net2rust-radio",
-      "title": "Streaming Wi-Fi Scan Table",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Streaming Wi-Fi scan table"
     },
     {
       "id": "radio.wifi-conn",
-      "crate": "net2rust-radio",
-      "title": "Active Wi-Fi Connection Info",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Active Wi-Fi connection PHY, channel, link rates, and RSSI inspector"
     },
     {
       "id": "radio.wifi-profiles",
-      "crate": "net2rust-radio",
-      "title": "Saved WLAN Profiles (R4 Redacted)",
-      "mutatingAction": true
+      "readOnly": true,
+      "summary": "Saved WLAN profile metadata with R4 keyMaterial redaction"
     },
     {
       "id": "radio.wifi-hosted",
-      "crate": "net2rust-radio",
-      "title": "Wi-Fi Hosted Network Status",
-      "mutatingAction": true
+      "readOnly": true,
+      "summary": "Windows Wireless Hosted Network (SoftAP) status inspector"
     },
     {
       "id": "radio.bt-view",
-      "crate": "net2rust-radio",
-      "title": "Bluetooth Classic Device Discovery",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Bluetooth Classic device discovery view"
     },
     {
       "id": "radio.bt-log",
-      "crate": "net2rust-radio",
-      "title": "Bluetooth Arrival & Departure Log",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Bluetooth device arrival and departure event log"
     },
     {
       "id": "radio.bt-cl",
-      "crate": "net2rust-radio",
-      "title": "Bluetooth Classic Enumeration",
-      "mutatingAction": false
+      "readOnly": true,
+      "summary": "Deterministic Bluetooth Classic device enumeration"
     },
     {
       "id": "radio.ble",
-      "crate": "net2rust-radio",
-      "title": "Bluetooth Low Energy (BLE) Scanner",
-      "mutatingAction": false
-    }
-  ],
-  "actions": [
+      "readOnly": true,
+      "summary": "Bluetooth Low Energy (BLE) advertisement and GATT UUID scanner"
+    },
     {
       "id": "sockets.ports.close",
-      "tool": "sockets.ports",
-      "crate": "net2rust-sockets",
-      "riskLevel": "PrivilegedMutating"
+      "readOnly": false,
+      "summary": "Terminate an active IPv4 TCP connection using SetTcpEntry (MIB_TCP_STATE_DELETE_TCB)"
     },
     {
       "id": "sockets.routes.add",
-      "tool": "sockets.routes",
-      "crate": "net2rust-sockets",
-      "riskLevel": "PrivilegedMutating"
+      "readOnly": false,
+      "summary": "Add a persistent or active IPv4/IPv6 route via CreateIpForwardEntry2"
     },
     {
       "id": "sockets.routes.delete",
-      "tool": "sockets.routes",
-      "crate": "net2rust-sockets",
-      "riskLevel": "PrivilegedMutating"
+      "readOnly": false,
+      "summary": "Delete an existing IPv4/IPv6 route via DeleteIpForwardEntry2"
     },
     {
       "id": "lan.wol.send",
-      "tool": "lan.wol",
-      "crate": "net2rust-lan",
-      "riskLevel": "Mutating"
+      "readOnly": false,
+      "summary": "Send a 102-byte UDP Wake-on-LAN Magic Packet to wake a host"
     },
     {
       "id": "lan.openfiles.close",
-      "tool": "lan.openfiles",
-      "crate": "net2rust-lan",
-      "riskLevel": "PrivilegedMutating"
+      "readOnly": false,
+      "summary": "Close an open SMB file handle by ID via NetFileClose"
     },
     {
       "id": "osint.set-dns.apply",
-      "tool": "osint.set-dns",
-      "crate": "net2rust-osint",
-      "riskLevel": "PrivilegedMutating"
+      "readOnly": false,
+      "summary": "Apply static DNS servers or reset to DHCP on a network interface"
     },
     {
       "id": "osint.net-profiles.connect",
-      "tool": "osint.net-profiles",
-      "crate": "net2rust-osint",
-      "riskLevel": "PrivilegedMutating"
+      "readOnly": false,
+      "summary": "Connect or enable the adapter associated with a Windows NetworkList profile"
     },
     {
       "id": "osint.net-profiles.disconnect",
-      "tool": "osint.net-profiles",
-      "crate": "net2rust-osint",
-      "riskLevel": "PrivilegedMutating"
+      "readOnly": false,
+      "summary": "Disconnect or disable the adapter associated with a Windows NetworkList profile"
     },
     {
       "id": "radio.wifi-profiles.set-order",
-      "tool": "radio.wifi-profiles",
-      "crate": "net2rust-radio",
-      "riskLevel": "Mutating"
+      "readOnly": false,
+      "summary": "Set the preference position (0-based) of a saved WLAN profile on a wireless interface"
     },
     {
       "id": "radio.wifi-profiles.delete",
-      "tool": "radio.wifi-profiles",
-      "crate": "net2rust-radio",
-      "riskLevel": "Mutating"
+      "readOnly": false,
+      "summary": "Delete a saved WLAN profile from a wireless interface"
     },
     {
       "id": "radio.wifi-profiles.toggle-auto",
-      "tool": "radio.wifi-profiles",
-      "crate": "net2rust-radio",
-      "riskLevel": "Mutating"
+      "readOnly": false,
+      "summary": "Toggle or set auto/manual connectionMode on a saved WLAN profile"
     },
     {
       "id": "radio.wifi-hosted.start",
-      "tool": "radio.wifi-hosted",
-      "crate": "net2rust-radio",
-      "riskLevel": "PrivilegedMutating"
+      "readOnly": false,
+      "summary": "Initialize and start the Windows Wireless Hosted Network (SoftAP)"
     },
     {
       "id": "radio.wifi-hosted.stop",
-      "tool": "radio.wifi-hosted",
-      "crate": "net2rust-radio",
-      "riskLevel": "PrivilegedMutating"
+      "readOnly": false,
+      "summary": "Stop the Windows Wireless Hosted Network (SoftAP)"
     }
   ]
 }

@@ -27,7 +27,7 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::NetworkManagement::Ndis::NET_LUID_LH;
 use windows::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, AF_UNSPEC, IN_ADDR, IN6_ADDR, MIB_IPPROTO_NETMGMT, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
-    SOCKADDR_INET,
+    SOCKADDR_INET, SOCKET_ADDRESS,
 };
 use windows::core::PCWSTR;
 use winreg::RegKey;
@@ -117,17 +117,31 @@ macro_rules! mib_table_slice {
     }};
 }
 
-fn sockaddr_to_ip(addr: *const SOCKADDR) -> Option<IpAddr> {
-    if addr.is_null() {
+fn sockaddr_to_ip(sa: &SOCKET_ADDRESS) -> Option<IpAddr> {
+    let addr = sa.lpSockaddr.cast_const();
+    let Ok(len) = usize::try_from(sa.iSockaddrLength) else {
+        return None;
+    };
+    if addr.is_null() || len < std::mem::size_of::<SOCKADDR>() {
         return None;
     }
-    let family = unsafe { (*addr).sa_family };
-    if family == AF_INET {
-        let sin = unsafe { &*(addr.cast::<SOCKADDR_IN>()) };
+    // SAFETY: `addr` is non-null and has at least `size_of::<SOCKADDR>()` bytes;
+    // `read_unaligned` avoids alignment UB on WinSock `SOCKADDR` pointers.
+    let header = unsafe { ptr::read_unaligned(addr) };
+    if header.sa_family == AF_INET {
+        if len < std::mem::size_of::<SOCKADDR_IN>() {
+            return None;
+        }
+        // SAFETY: `sa_family == AF_INET` and `len >= size_of::<SOCKADDR_IN>()`.
+        let sin = unsafe { ptr::read_unaligned(addr.cast::<SOCKADDR_IN>()) };
         let raw = unsafe { sin.sin_addr.S_un.S_addr };
         Some(IpAddr::V4(Ipv4Addr::from(raw.to_ne_bytes())))
-    } else if family == AF_INET6 {
-        let sin6 = unsafe { &*(addr.cast::<SOCKADDR_IN6>()) };
+    } else if header.sa_family == AF_INET6 {
+        if len < std::mem::size_of::<SOCKADDR_IN6>() {
+            return None;
+        }
+        // SAFETY: `sa_family == AF_INET6` and `len >= size_of::<SOCKADDR_IN6>()`.
+        let sin6 = unsafe { ptr::read_unaligned(addr.cast::<SOCKADDR_IN6>()) };
         let bytes = unsafe { sin6.sin6_addr.u.Byte };
         Some(IpAddr::V6(Ipv6Addr::from(bytes)))
     } else {
@@ -911,6 +925,13 @@ pub fn query_interfaces_live() -> NetResult<Vec<RawInterfaceConfig>> {
         ));
     }
 
+    let buf_bytes = aligned.len().saturating_mul(std::mem::size_of::<u64>());
+    if (size as usize) < std::mem::size_of::<IP_ADAPTER_ADDRESSES_LH>()
+        || buf_bytes < std::mem::size_of::<IP_ADAPTER_ADDRESSES_LH>()
+    {
+        return Ok(Vec::new());
+    }
+
     let mut out = Vec::new();
     let mut cur = aligned.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
     let mut steps = 0usize;
@@ -949,7 +970,7 @@ pub fn query_interfaces_live() -> NetResult<Vec<RawInterfaceConfig>> {
         while !u_ptr.is_null() && u_steps < 512 {
             u_steps += 1;
             let u = unsafe { &*u_ptr };
-            if let Some(ip) = sockaddr_to_ip(u.Address.lpSockaddr) {
+            if let Some(ip) = sockaddr_to_ip(&u.Address) {
                 let formatted = format!("{ip}/{}", u.OnLinkPrefixLength);
                 match ip {
                     IpAddr::V4(_) => ipv4.push(formatted),
@@ -965,7 +986,7 @@ pub fn query_interfaces_live() -> NetResult<Vec<RawInterfaceConfig>> {
         while !gw_ptr.is_null() && gw_steps < 128 {
             gw_steps += 1;
             let gw = unsafe { &*gw_ptr };
-            if let Some(ip) = sockaddr_to_ip(gw.Address.lpSockaddr) {
+            if let Some(ip) = sockaddr_to_ip(&gw.Address) {
                 let s = ip.to_string();
                 if !gateway.contains(&s) {
                     gateway.push(s);
@@ -980,7 +1001,7 @@ pub fn query_interfaces_live() -> NetResult<Vec<RawInterfaceConfig>> {
         while !dns_ptr.is_null() && dns_steps < 128 {
             dns_steps += 1;
             let d = unsafe { &*dns_ptr };
-            if let Some(ip) = sockaddr_to_ip(d.Address.lpSockaddr) {
+            if let Some(ip) = sockaddr_to_ip(&d.Address) {
                 let s = ip.to_string();
                 if !dns_servers.contains(&s) {
                     dns_servers.push(s);
@@ -1219,7 +1240,7 @@ pub fn delete_route_live(
     next_hop: IpAddr,
     interface_index: Option<u32>,
     interface_alias: Option<&str>,
-) -> NetResult<()> {
+) -> NetResult<RawRouteRow> {
     let luid = resolve_luid_live(interface_index, interface_alias)?;
     let luid_val = unsafe { luid.Value };
 
@@ -1250,9 +1271,20 @@ pub fn delete_route_live(
             ))
         })?;
 
+    let captured = RawRouteRow {
+        destination: sockaddr_inet_to_ip(&matched.DestinationPrefix.Prefix),
+        prefix_length: matched.DestinationPrefix.PrefixLength,
+        next_hop: sockaddr_inet_to_ip(&matched.NextHop),
+        interface_index: matched.InterfaceIndex,
+        interface_alias: luid_to_alias(&matched.InterfaceLuid),
+        metric: matched.Metric,
+        protocol: route_protocol_name(matched.Protocol.0).to_string(),
+        age_secs: matched.Age,
+    };
+
     let del_rc = unsafe { DeleteIpForwardEntry2(&matched) };
     if del_rc == NO_ERROR {
-        Ok(())
+        Ok(captured)
     } else {
         Err(map_win32_err(del_rc.0, "DeleteIpForwardEntry2"))
     }
