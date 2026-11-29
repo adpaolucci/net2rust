@@ -272,7 +272,7 @@
     {
       "id": "radio.wifi-profiles",
       "readOnly": true,
-      "summary": "Saved WLAN profile metadata with R4 keyMaterial redaction"
+      "summary": "Saved WLAN profile metadata with R4 plaintext-key redaction"
     },
     {
       "id": "radio.wifi-hosted",
