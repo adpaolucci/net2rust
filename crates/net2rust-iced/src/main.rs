@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use guap_gui_iced::{IcedSuiteConfig, run_iced_suite};
-use guap_table::TableProvider;
+use guap_gui_iced::{IcedSuiteConfig, run_iced_cockpit, run_iced_suite};
+use guap_table::{GuapShellMode, TableProvider, TableProvidersWorkbenchHost, UiPolicyPosture};
 use net2rust_core::{NetContext, OfflineConfig};
 use tracing_subscriber::EnvFilter;
 
@@ -15,6 +15,7 @@ pub struct LaunchArgs {
     pub fixture_dir: Option<PathBuf>,
     pub pcap: Option<PathBuf>,
     pub light: bool,
+    pub cockpit: bool,
     pub tool: Option<String>,
 }
 
@@ -37,6 +38,7 @@ where
             "--version" | "-V" => return Ok(LaunchAction::Version),
             "--offline" => parsed.offline = true,
             "--light" => parsed.light = true,
+            "--cockpit" => parsed.cockpit = true,
             "--tool" => {
                 let value = iter
                     .next()
@@ -153,7 +155,17 @@ fn main() -> iced::Result {
                     std::process::exit(2);
                 }
             };
-            run_iced_suite(default_suite_config(!args.light), providers)
+            if args.cockpit {
+                let host = TableProvidersWorkbenchHost::new(
+                    "net2rust",
+                    "net2rust — Network Telemetry, NDIS ETW & Radio Console",
+                    UiPolicyPosture::DryRunOnly,
+                    providers,
+                );
+                run_iced_cockpit(host, GuapShellMode::StandaloneSuite, "net2rust — 5-Zone Cockpit (Iced)")
+            } else {
+                run_iced_suite(default_suite_config(!args.light), providers)
+            }
         }
     }
 }
@@ -189,6 +201,7 @@ mod tests {
                 fixture_dir: None,
                 pcap: None,
                 light: true,
+                cockpit: false,
                 tool: Some("radio.ble".to_string()),
             })
         );
@@ -237,5 +250,20 @@ mod tests {
         assert!(!grid.dark_mode());
         let _ = grid.update(DataGridMessage::Refresh);
         assert!(grid.last_error().is_none());
+    }
+
+    #[test]
+    fn cockpit_host_mounts_55_tools_offline() {
+        let ctx = NetContext::offline(OfflineConfig::default());
+        let providers = collect_providers(&ctx, None).unwrap();
+        let host = TableProvidersWorkbenchHost::new(
+            "net2rust",
+            "net2rust — Network Telemetry, NDIS ETW & Radio Console",
+            UiPolicyPosture::DryRunOnly,
+            providers,
+        );
+        let app = guap_gui_iced::IcedCockpitApp::new(host, GuapShellMode::StandaloneSuite);
+        assert!(!app.state().ai_drawer_open);
+        assert!(app.state().current_snapshot.is_some());
     }
 }
