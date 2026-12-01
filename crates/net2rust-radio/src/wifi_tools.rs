@@ -714,6 +714,94 @@ fn optional_nonempty_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a st
     }
 }
 
+fn validate_rollback_snapshot(expected_action: &str, snapshot: &RollbackSnapshot) -> Result<(), McpToolError> {
+    if snapshot.action != expected_action {
+        return Err(McpToolError::InvalidParams(format!(
+            "rollback snapshot action '{}' does not match '{expected_action}'",
+            snapshot.action
+        )));
+    }
+    if !snapshot.restorable {
+        return Err(McpToolError::InvalidParams(format!(
+            "rollback snapshot '{}' for '{expected_action}' is marked non-restorable",
+            snapshot.snapshot_id
+        )));
+    }
+    Ok(())
+}
+
+fn extract_hosted_prev_fields(before_state: &Value) -> Result<(&str, Option<&str>, Option<u32>), McpToolError> {
+    let prev_status = before_state
+        .get("previous_status")
+        .and_then(Value::as_object)
+        .ok_or_else(|| McpToolError::InvalidParams("rollback snapshot missing object 'previous_status'".to_string()))?;
+    let prev_state = prev_status
+        .get("state")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            McpToolError::InvalidParams(
+                "rollback snapshot 'previous_status' missing non-empty string 'state'".to_string(),
+            )
+        })?;
+    if !matches!(prev_state, "Active" | "Idle" | "Unavailable") {
+        return Err(McpToolError::InvalidParams(format!(
+            "rollback snapshot 'previous_status.state' has unsupported value '{prev_state}'"
+        )));
+    }
+    let prev_ssid = match prev_status.get("ssid") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else if trimmed.len() > 32 {
+                return Err(McpToolError::InvalidParams(
+                    "rollback snapshot 'previous_status.ssid' must not exceed 32 bytes".to_string(),
+                ));
+            } else {
+                Some(trimmed)
+            }
+        }
+        Some(_) => {
+            return Err(McpToolError::InvalidParams(
+                "rollback snapshot 'previous_status.ssid' must be a string or null".to_string(),
+            ));
+        }
+    };
+    if prev_state == "Active" && prev_ssid.is_none() {
+        return Err(McpToolError::InvalidParams(
+            "rollback snapshot 'previous_status' with state 'Active' missing valid 'ssid'".to_string(),
+        ));
+    }
+    let prev_max_peers = match prev_status.get("max_peers") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| {
+                McpToolError::InvalidParams(
+                    "rollback snapshot 'previous_status.max_peers' must be an integer".to_string(),
+                )
+            })?;
+            let mp = u32::try_from(n).map_err(|_| {
+                McpToolError::InvalidParams(
+                    "rollback snapshot 'previous_status.max_peers' exceeds u32 range".to_string(),
+                )
+            })?;
+            if mp == 0 {
+                None
+            } else if mp <= 100 {
+                Some(mp)
+            } else {
+                return Err(McpToolError::InvalidParams(
+                    "rollback snapshot 'previous_status.max_peers' must be in range 0..=100".to_string(),
+                ));
+            }
+        }
+    };
+    Ok((prev_state, prev_ssid, prev_max_peers))
+}
+
 pub struct SetProfileOrderAction {
     backend: Arc<dyn WlanBackend>,
     rollback_store: Arc<RollbackStore>,
@@ -822,6 +910,78 @@ impl ActionCommand for SetProfileOrderAction {
                 "position": position,
             },
             "rollback_snapshot": recorded,
+        }))
+    }
+
+    fn supports_rollback(&self) -> bool {
+        true
+    }
+
+    fn rollback(&self, snapshot: &RollbackSnapshot, dry_run: bool) -> Result<Value, McpToolError> {
+        validate_rollback_snapshot(self.command_id(), snapshot)?;
+        let interface_guid = required_nonempty_str(&snapshot.before_state, "interface_guid")?;
+        let profile_name = required_nonempty_str(&snapshot.before_state, "profile_name")?;
+        let prev_pos_u64 = snapshot
+            .before_state
+            .get("previous_position")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| McpToolError::InvalidParams("rollback snapshot missing 'previous_position'".to_string()))?;
+        let previous_position = u32::try_from(prev_pos_u64)
+            .map_err(|_| McpToolError::InvalidParams("'previous_position' exceeds u32 range".to_string()))?;
+
+        let interfaces = self.backend.list_interfaces()?;
+        let iface = interfaces
+            .iter()
+            .find(|i| i.guid.eq_ignore_ascii_case(interface_guid))
+            .ok_or_else(|| McpToolError::NotFound(format!("wireless interface '{interface_guid}' not found")))?;
+        let profiles = self.backend.list_profiles()?;
+        let existing = profiles
+            .iter()
+            .find(|p| p.interface_guid.eq_ignore_ascii_case(&iface.guid) && p.profile_name == profile_name)
+            .ok_or_else(|| {
+                McpToolError::NotFound(format!(
+                    "WLAN profile '{profile_name}' not found on interface {}",
+                    iface.guid
+                ))
+            })?;
+
+        let already_at_target = existing.position == previous_position;
+        if dry_run {
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": true,
+                "applied": false,
+                "already_at_target": already_at_target,
+                "preview": {
+                    "interface_guid": iface.guid,
+                    "interface_name": iface.description,
+                    "profile_name": profile_name,
+                    "current_position": existing.position,
+                    "target_position": previous_position,
+                },
+            }));
+        }
+
+        if !already_at_target {
+            self.backend
+                .set_profile_position(&iface.guid, profile_name, previous_position)?;
+        }
+
+        Ok(json!({
+            "command": self.command_id(),
+            "rollback": true,
+            "snapshot_id": snapshot.snapshot_id,
+            "dry_run": false,
+            "applied": !already_at_target,
+            "already_at_target": already_at_target,
+            "result": {
+                "interface_guid": iface.guid,
+                "interface_name": iface.description,
+                "profile_name": profile_name,
+                "position": previous_position,
+            },
         }))
     }
 }
@@ -1040,6 +1200,122 @@ impl ActionCommand for ToggleAutoConnectAction {
             "rollback_snapshot": recorded,
         }))
     }
+
+    fn supports_rollback(&self) -> bool {
+        true
+    }
+
+    fn rollback(&self, snapshot: &RollbackSnapshot, dry_run: bool) -> Result<Value, McpToolError> {
+        validate_rollback_snapshot(self.command_id(), snapshot)?;
+        let interface_guid = required_nonempty_str(&snapshot.before_state, "interface_guid")?;
+        let profile_name = required_nonempty_str(&snapshot.before_state, "profile_name")?;
+        let previous_auto_connect = match snapshot
+            .before_state
+            .get("previous_auto_connect")
+            .and_then(Value::as_bool)
+        {
+            Some(b) => b,
+            None => snapshot
+                .before_state
+                .get("previous_mode")
+                .and_then(Value::as_str)
+                .and_then(|m| {
+                    if m.eq_ignore_ascii_case("auto") {
+                        Some(true)
+                    } else if m.eq_ignore_ascii_case("manual") {
+                        Some(false)
+                    } else {
+                        None
+                    }
+                })
+                .ok_or_else(|| {
+                    McpToolError::InvalidParams(
+                        "rollback snapshot missing valid 'previous_auto_connect' or 'previous_mode' ('auto'|'manual')"
+                            .to_string(),
+                    )
+                })?,
+        };
+
+        let interfaces = self.backend.list_interfaces()?;
+        let iface = interfaces
+            .iter()
+            .find(|i| i.guid.eq_ignore_ascii_case(interface_guid))
+            .ok_or_else(|| McpToolError::NotFound(format!("wireless interface '{interface_guid}' not found")))?;
+        let profiles = self.backend.list_profiles()?;
+        let existing = profiles
+            .iter()
+            .find(|p| p.interface_guid.eq_ignore_ascii_case(&iface.guid) && p.profile_name == profile_name)
+            .ok_or_else(|| {
+                McpToolError::NotFound(format!(
+                    "WLAN profile '{profile_name}' not found on interface {}",
+                    iface.guid
+                ))
+            })?;
+
+        let current_meta = parse_wlan_profile_xml(&existing.sanitized_xml)?;
+        let current_auto = current_meta.connection_mode.eq_ignore_ascii_case("auto");
+        let already_at_target = current_auto == previous_auto_connect;
+        let target_mode = if previous_auto_connect { "auto" } else { "manual" };
+
+        if dry_run {
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": true,
+                "applied": false,
+                "already_at_target": already_at_target,
+                "preview": {
+                    "interface_guid": iface.guid,
+                    "interface_name": iface.description,
+                    "profile_name": profile_name,
+                    "current_mode": current_meta.connection_mode,
+                    "target_mode": target_mode,
+                },
+            }));
+        }
+
+        if already_at_target {
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": false,
+                "applied": false,
+                "already_at_target": true,
+                "result": {
+                    "interface_guid": iface.guid,
+                    "interface_name": iface.description,
+                    "profile_name": profile_name,
+                    "connection_mode": current_meta.connection_mode,
+                    "sanitized_xml": current_meta.sanitized_xml,
+                },
+            }));
+        }
+
+        let updated_sanitized =
+            self.backend
+                .set_profile_auto_connect(&iface.guid, profile_name, previous_auto_connect)?;
+        let safe_xml = sanitize_wlan_profile_xml(&updated_sanitized);
+        let updated_meta = parse_wlan_profile_xml(&safe_xml)?;
+
+        Ok(json!({
+            "command": self.command_id(),
+            "rollback": true,
+            "snapshot_id": snapshot.snapshot_id,
+            "dry_run": false,
+            "applied": true,
+            "already_at_target": false,
+            "result": {
+                "interface_guid": iface.guid,
+                "interface_name": iface.description,
+                "profile_name": profile_name,
+                "previous_mode": current_meta.connection_mode,
+                "connection_mode": updated_meta.connection_mode,
+                "sanitized_xml": updated_meta.sanitized_xml,
+            },
+        }))
+    }
 }
 
 pub struct HostedNetworkStartAction {
@@ -1095,11 +1371,14 @@ impl ActionCommand for HostedNetworkStartAction {
             }
         };
 
-        let current_val = match self.backend.hosted_network_status() {
-            Ok(s) => serde_json::to_value(s).unwrap_or(Value::Null),
-            Err(NetError::NotSupported(msg)) => json!({ "state": "NotSupported", "detail": msg }),
+        let (current_val, restorable) = match self.backend.hosted_network_status() {
+            Ok(s) => match serde_json::to_value(s) {
+                Ok(val) if val.is_object() => (val, true),
+                _ => (Value::Null, false),
+            },
+            Err(NetError::NotSupported(msg)) => (json!({ "state": "NotSupported", "detail": msg }), false),
             Err(e) if dry_run => return Err(e.into()),
-            Err(_) => Value::Null,
+            Err(_) => (Value::Null, false),
         };
         let snapshot = RollbackSnapshot::new(
             self.command_id(),
@@ -1110,7 +1389,7 @@ impl ActionCommand for HostedNetworkStartAction {
                 "target_max_peers": max_peers,
             }),
             "Invoke radio.wifi-hosted.stop to return Wireless Hosted Network to Idle state.",
-            true,
+            restorable,
         );
 
         if dry_run {
@@ -1135,6 +1414,115 @@ impl ActionCommand for HostedNetworkStartAction {
             "applied": true,
             "result": status,
             "rollback_snapshot": recorded,
+        }))
+    }
+
+    fn supports_rollback(&self) -> bool {
+        true
+    }
+
+    fn rollback(&self, snapshot: &RollbackSnapshot, dry_run: bool) -> Result<Value, McpToolError> {
+        validate_rollback_snapshot(self.command_id(), snapshot)?;
+        let (prev_state, prev_ssid, prev_max_peers) = extract_hosted_prev_fields(&snapshot.before_state)?;
+
+        let current = match self.backend.hosted_network_status() {
+            Ok(s) => s,
+            Err(NetError::NotSupported(msg)) if dry_run => {
+                return Ok(json!({
+                    "command": self.command_id(),
+                    "rollback": true,
+                    "snapshot_id": snapshot.snapshot_id,
+                    "dry_run": true,
+                    "applied": false,
+                    "already_at_target": true,
+                    "preview": {
+                        "action": "not_supported",
+                        "current_status": { "state": "NotSupported", "detail": msg },
+                    },
+                }));
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        if prev_state == "Active" {
+            let already_at_target = current.state == "Active"
+                && prev_ssid.is_none_or(|s| current.ssid.as_deref() == Some(s))
+                && prev_max_peers.is_none_or(|mp| current.max_peers == mp);
+            if dry_run {
+                return Ok(json!({
+                    "command": self.command_id(),
+                    "rollback": true,
+                    "snapshot_id": snapshot.snapshot_id,
+                    "dry_run": true,
+                    "applied": false,
+                    "already_at_target": already_at_target,
+                    "preview": {
+                        "action": "restore_active",
+                        "target_ssid": prev_ssid,
+                        "target_max_peers": prev_max_peers,
+                        "current_status": current,
+                    },
+                }));
+            }
+            if already_at_target {
+                return Ok(json!({
+                    "command": self.command_id(),
+                    "rollback": true,
+                    "snapshot_id": snapshot.snapshot_id,
+                    "dry_run": false,
+                    "applied": false,
+                    "already_at_target": true,
+                    "result": current,
+                }));
+            }
+            let status = self.backend.start_hosted_network(prev_ssid, prev_max_peers)?;
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": false,
+                "applied": true,
+                "already_at_target": false,
+                "result": status,
+            }));
+        }
+
+        let already_at_target = current.state != "Active";
+        if dry_run {
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": true,
+                "applied": false,
+                "already_at_target": already_at_target,
+                "preview": {
+                    "action": "stop",
+                    "target_state": "Idle",
+                    "current_status": current,
+                },
+            }));
+        }
+        if already_at_target {
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": false,
+                "applied": false,
+                "already_at_target": true,
+                "result": current,
+            }));
+        }
+        let status = self.backend.stop_hosted_network(false)?;
+        Ok(json!({
+            "command": self.command_id(),
+            "rollback": true,
+            "snapshot_id": snapshot.snapshot_id,
+            "dry_run": false,
+            "applied": true,
+            "already_at_target": false,
+            "result": status,
         }))
     }
 }
@@ -1173,7 +1561,7 @@ impl ActionCommand for HostedNetworkStopAction {
             Some(_) => return Err(McpToolError::InvalidParams("'force' must be a boolean".to_string())),
         };
 
-        let (current_val, restore_hint) = match self.backend.hosted_network_status() {
+        let (current_val, restore_hint, restorable) = match self.backend.hosted_network_status() {
             Ok(s) => {
                 let hint = match &s.ssid {
                     Some(prev_ssid) if s.max_peers > 0 => format!(
@@ -1182,16 +1570,21 @@ impl ActionCommand for HostedNetworkStopAction {
                     ),
                     _ => "Invoke radio.wifi-hosted.start to restart the Wireless Hosted Network.".to_string(),
                 };
-                (serde_json::to_value(s).unwrap_or(Value::Null), hint)
+                match serde_json::to_value(s) {
+                    Ok(val) if val.is_object() => (val, hint, true),
+                    _ => (Value::Null, hint, false),
+                }
             }
             Err(NetError::NotSupported(msg)) => (
                 json!({ "state": "NotSupported", "detail": msg }),
                 "Invoke radio.wifi-hosted.start to restart the Wireless Hosted Network.".to_string(),
+                false,
             ),
             Err(e) if dry_run => return Err(e.into()),
             Err(_) => (
                 Value::Null,
                 "Invoke radio.wifi-hosted.start to restart the Wireless Hosted Network.".to_string(),
+                false,
             ),
         };
         let snapshot = RollbackSnapshot::new(
@@ -1202,7 +1595,7 @@ impl ActionCommand for HostedNetworkStopAction {
                 "force": force,
             }),
             restore_hint,
-            true,
+            restorable,
         );
 
         if dry_run {
@@ -1226,6 +1619,92 @@ impl ActionCommand for HostedNetworkStopAction {
             "applied": true,
             "result": status,
             "rollback_snapshot": recorded,
+        }))
+    }
+
+    fn supports_rollback(&self) -> bool {
+        true
+    }
+
+    fn rollback(&self, snapshot: &RollbackSnapshot, dry_run: bool) -> Result<Value, McpToolError> {
+        validate_rollback_snapshot(self.command_id(), snapshot)?;
+        let (prev_state, prev_ssid, prev_max_peers) = extract_hosted_prev_fields(&snapshot.before_state)?;
+
+        let current = match self.backend.hosted_network_status() {
+            Ok(s) => s,
+            Err(NetError::NotSupported(msg)) if dry_run => {
+                return Ok(json!({
+                    "command": self.command_id(),
+                    "rollback": true,
+                    "snapshot_id": snapshot.snapshot_id,
+                    "dry_run": true,
+                    "applied": false,
+                    "already_at_target": true,
+                    "preview": {
+                        "action": "not_supported",
+                        "current_status": { "state": "NotSupported", "detail": msg },
+                    },
+                }));
+            }
+            Err(e) => return Err(e.into()),
+        };
+
+        if prev_state == "Active" {
+            let already_at_target = current.state == "Active"
+                && prev_ssid.is_none_or(|s| current.ssid.as_deref() == Some(s))
+                && prev_max_peers.is_none_or(|mp| current.max_peers == mp);
+            if dry_run {
+                return Ok(json!({
+                    "command": self.command_id(),
+                    "rollback": true,
+                    "snapshot_id": snapshot.snapshot_id,
+                    "dry_run": true,
+                    "applied": false,
+                    "already_at_target": already_at_target,
+                    "preview": {
+                        "action": "start",
+                        "target_ssid": prev_ssid,
+                        "target_max_peers": prev_max_peers,
+                        "current_status": current,
+                    },
+                }));
+            }
+            if already_at_target {
+                return Ok(json!({
+                    "command": self.command_id(),
+                    "rollback": true,
+                    "snapshot_id": snapshot.snapshot_id,
+                    "dry_run": false,
+                    "applied": false,
+                    "already_at_target": true,
+                    "result": current,
+                }));
+            }
+            let status = self.backend.start_hosted_network(prev_ssid, prev_max_peers)?;
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": false,
+                "applied": true,
+                "already_at_target": false,
+                "result": status,
+            }));
+        }
+
+        Ok(json!({
+            "command": self.command_id(),
+            "rollback": true,
+            "snapshot_id": snapshot.snapshot_id,
+            "dry_run": dry_run,
+            "applied": false,
+            "already_at_target": true,
+            "preview": {
+                "action": "noop_was_not_active",
+                "previous_state": prev_state,
+                "current_status": current,
+            },
+            "result": current,
         }))
     }
 }

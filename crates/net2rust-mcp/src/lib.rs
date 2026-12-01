@@ -79,7 +79,17 @@ pub fn run_stdio_with<R: BufRead, W: Write>(
     reader: R,
     writer: W,
 ) -> anyhow::Result<()> {
-    let registry = build_registry(ctx, policy);
+    run_stdio_with_rollback_store(ctx, policy, Arc::new(RollbackStore::in_memory()), reader, writer)
+}
+
+pub fn run_stdio_with_rollback_store<R: BufRead, W: Write>(
+    ctx: &NetContext,
+    policy: PolicyMode,
+    store: Arc<RollbackStore>,
+    reader: R,
+    writer: W,
+) -> anyhow::Result<()> {
+    let registry = build_registry_with_rollback_store(ctx, policy, store);
     registry.serve_reader_writer(reader, writer)?;
     Ok(())
 }

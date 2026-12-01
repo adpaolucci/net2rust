@@ -10,6 +10,7 @@ use net2rust_core::{NetContext, OfflineConfig};
 use net2rust_mcp::{
     EXPECTED_ACTION_COUNT, EXPECTED_PROVIDER_COUNT, EXPECTED_TOTAL_TOOLS, all_actions, all_providers,
     all_tool_descriptors, build_registry, build_registry_with_rollback_store, run_stdio_with,
+    run_stdio_with_rollback_store,
 };
 use serde_json::{Value, json};
 
@@ -608,4 +609,454 @@ fn test_live_mcp_binary_tools_and_stdio_policy_gates() {
     assert_eq!(dry_lines.len(), 2);
     assert_eq!(dry_lines[0]["result"]["isError"], json!(false));
     assert_eq!(dry_lines[1]["error"]["code"], json!(-32003));
+}
+
+#[test]
+fn test_guap_rollback_all_9_restorable_and_4_non_restorable_and_policy_precedence() {
+    let ctx = NetContext::offline(OfflineConfig {
+        scenario: Some("mcp_rollback_matrix_e2e".to_string()),
+        ..OfflineConfig::default()
+    });
+    let actions = all_actions(&ctx);
+    let restorable_ids: BTreeSet<&str> = [
+        "osint.set-dns.apply",
+        "osint.net-profiles.connect",
+        "osint.net-profiles.disconnect",
+        "radio.wifi-profiles.set-order",
+        "radio.wifi-profiles.toggle-auto",
+        "radio.wifi-hosted.start",
+        "radio.wifi-hosted.stop",
+        "sockets.routes.add",
+        "sockets.routes.delete",
+    ]
+    .into_iter()
+    .collect();
+    let non_restorable_ids: BTreeSet<&str> = [
+        "radio.wifi-profiles.delete",
+        "sockets.ports.close",
+        "lan.openfiles.close",
+        "lan.wol.send",
+    ]
+    .into_iter()
+    .collect();
+
+    for action in &actions {
+        if restorable_ids.contains(action.command_id()) {
+            assert!(
+                action.supports_rollback(),
+                "{} must return supports_rollback=true",
+                action.command_id()
+            );
+        } else if non_restorable_ids.contains(action.command_id()) {
+            assert!(
+                !action.supports_rollback(),
+                "{} must return supports_rollback=false",
+                action.command_id()
+            );
+        } else {
+            panic!("unclassified action {}", action.command_id());
+        }
+    }
+
+    let store = Arc::new(RollbackStore::in_memory());
+    let ro_reg = build_registry(&ctx, PolicyMode::ReadOnlyOnly);
+    let dry_reg = build_registry(&ctx, PolicyMode::DryRunOnly);
+    let mut_reg = build_registry_with_rollback_store(&ctx, PolicyMode::AllowMutating, Arc::clone(&store));
+
+    // initialize advertises experimental.guapRollback = true
+    let init_resp = mut_reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }))
+        .unwrap();
+    assert_eq!(
+        init_resp["result"]["capabilities"]["experimental"]["guapRollback"],
+        json!(true)
+    );
+
+    // Pre-start hosted network once? No: start runs before stop, and delete runs after add.
+    // All 9 restorable actions: execute -> guap/rollback(dry_run=true) -> guap/rollback(dry_run=false)
+    let restorable_cases: Vec<(&str, Value)> = vec![
+        (
+            "sockets.routes.add",
+            json!({
+                "destination": "10.55.0.0/16",
+                "next_hop": "192.168.1.1",
+                "interface_index": 12,
+                "metric": 33,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "sockets.routes.delete",
+            json!({
+                "destination": "192.168.1.0/24",
+                "next_hop": "0.0.0.0",
+                "interface_index": 12,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "osint.set-dns.apply",
+            json!({
+                "interface": "Wi-Fi",
+                "servers": ["9.9.9.9"],
+                "ipv6": false,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "osint.net-profiles.connect",
+            json!({
+                "profile_name": "HomeLab-LAN",
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "osint.net-profiles.disconnect",
+            json!({
+                "profile_name": "CorpNet.internal",
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "radio.wifi-profiles.set-order",
+            json!({
+                "profile_name": "LabHidden",
+                "position": 0,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "radio.wifi-profiles.toggle-auto",
+            json!({
+                "profile_name": "LabHidden",
+                "auto_connect": true,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "radio.wifi-hosted.start",
+            json!({
+                "ssid": "MatrixTestAP",
+                "max_peers": 6,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "radio.wifi-hosted.stop",
+            json!({
+                "force": false,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+    ];
+
+    for (idx, (cmd_id, args)) in restorable_cases.into_iter().enumerate() {
+        let exec_resp = mut_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 100 + idx,
+                "method": "tools/call",
+                "params": { "name": cmd_id, "arguments": args }
+            }))
+            .unwrap();
+        assert_eq!(
+            exec_resp["result"]["isError"],
+            json!(false),
+            "{cmd_id} execute failed: {exec_resp}"
+        );
+        let exec_body: Value =
+            serde_json::from_str(exec_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let snap = exec_body["rollback_snapshot"].clone();
+        assert_eq!(snap["restorable"], json!(true), "{cmd_id} should be restorable");
+
+        // Policy precedence checks on guap/rollback:
+        // 1) ReadOnlyOnly -> -32003 even with dry_run=true and confirm_destructive=true
+        let ro_err = ro_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 200 + idx,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": true, "confirm_destructive": true }
+            }))
+            .unwrap();
+        assert_eq!(ro_err["error"]["code"], json!(JsonRpcError::POLICY_DENIED));
+
+        // 2) DryRunOnly -> dry_run=true permitted, dry_run=false denied (-32003)
+        let dry_ok = dry_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 300 + idx,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": true }
+            }))
+            .unwrap();
+        assert_eq!(
+            dry_ok["result"]["isError"],
+            json!(false),
+            "{cmd_id} DryRunOnly preview failed: {dry_ok}"
+        );
+        let dry_denied = dry_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 400 + idx,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": false, "confirm_destructive": true }
+            }))
+            .unwrap();
+        assert_eq!(dry_denied["error"]["code"], json!(JsonRpcError::POLICY_DENIED));
+
+        // 3) AllowMutating without confirm_destructive=true and dry_run=false -> -32003
+        let unconfirmed = mut_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 500 + idx,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": false }
+            }))
+            .unwrap();
+        assert_eq!(unconfirmed["error"]["code"], json!(JsonRpcError::POLICY_DENIED));
+
+        // 4) AllowMutating dry_run=true -> succeeds
+        let rb_dry = mut_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 600 + idx,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": true }
+            }))
+            .unwrap();
+        assert_eq!(rb_dry["result"]["isError"], json!(false));
+        assert_eq!(rb_dry["result"]["structuredContent"]["dry_run"], json!(true));
+
+        // 5) AllowMutating dry_run=false + confirm_destructive=true -> succeeds
+        let rb_live = mut_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 700 + idx,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": false, "confirm_destructive": true }
+            }))
+            .unwrap();
+        assert_eq!(
+            rb_live["result"]["isError"],
+            json!(false),
+            "{cmd_id} live rollback failed: {rb_live}"
+        );
+        assert_eq!(rb_live["result"]["structuredContent"]["dry_run"], json!(false));
+        assert_eq!(rb_live["result"]["structuredContent"]["rollback"], json!(true));
+    }
+
+    // All 4 non-restorable actions: ReadOnlyOnly returns -32003; AllowMutating returns -32602
+    let non_restorable_cases: Vec<(&str, Value)> = vec![
+        (
+            "sockets.ports.close",
+            json!({
+                "local_addr": "192.168.1.50",
+                "local_port": 54321,
+                "remote_addr": "93.184.216.34",
+                "remote_port": 443,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "lan.openfiles.close",
+            json!({ "file_id": 101, "confirm_destructive": true, "dry_run": false }),
+        ),
+        (
+            "lan.wol.send",
+            json!({
+                "mac": "00:11:22:33:44:55",
+                "broadcast_ip": "192.168.1.255",
+                "port": 9,
+                "repeat_count": 1,
+                "confirm_destructive": true,
+                "dry_run": false
+            }),
+        ),
+        (
+            "radio.wifi-profiles.delete",
+            json!({ "profile_name": "CorpNet-5G", "confirm_destructive": true, "dry_run": false }),
+        ),
+    ];
+
+    for (idx, (cmd_id, args)) in non_restorable_cases.into_iter().enumerate() {
+        let exec_resp = mut_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 800 + idx,
+                "method": "tools/call",
+                "params": { "name": cmd_id, "arguments": args }
+            }))
+            .unwrap();
+        let exec_body: Value =
+            serde_json::from_str(exec_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let snap = exec_body["rollback_snapshot"].clone();
+        assert_eq!(snap["restorable"], json!(false), "{cmd_id} must be non-restorable");
+
+        let ro_err = ro_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 900 + idx,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": false, "confirm_destructive": true }
+            }))
+            .unwrap();
+        assert_eq!(ro_err["error"]["code"], json!(JsonRpcError::POLICY_DENIED));
+
+        let mut_err = mut_reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 1000 + idx,
+                "method": "guap/rollback",
+                "params": { "snapshot": snap, "dry_run": false, "confirm_destructive": true }
+            }))
+            .unwrap();
+        assert_eq!(mut_err["error"]["code"], json!(JsonRpcError::INVALID_PARAMS));
+    }
+}
+
+#[test]
+fn test_rollback_dir_cli_persistence_and_stdio_reload_roundtrip() {
+    let unique = format!(
+        "net2rust_mcp_rb_dir_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    let dir = std::env::temp_dir().join(unique);
+    let bin = env!("CARGO_BIN_EXE_net2rust-mcp");
+
+    // 1. Run subprocess #1 with --rollback-dir to execute osint.set-dns.apply
+    let req1 = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "osint.set-dns.apply",
+            "arguments": {
+                "interface": "Ethernet",
+                "servers": ["8.8.8.8"],
+                "ipv6": false,
+                "confirm_destructive": true,
+                "dry_run": false
+            }
+        }
+    })
+    .to_string()
+        + "\n";
+
+    let mut child1 = Command::new(bin)
+        .args(["--offline", "--allow-mutating", "--rollback-dir"])
+        .arg(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn net2rust-mcp with --rollback-dir");
+    child1.stdin.as_mut().unwrap().write_all(req1.as_bytes()).unwrap();
+    let out1 = child1.wait_with_output().unwrap();
+    assert!(
+        out1.status.success(),
+        "child1 failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+
+    let resp1: Value = serde_json::from_str(String::from_utf8(out1.stdout).unwrap().lines().next().unwrap()).unwrap();
+    let body1: Value = serde_json::from_str(resp1["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let snap = body1["rollback_snapshot"].clone();
+    let snap_id = snap["snapshot_id"].as_str().unwrap();
+
+    // Verify receipt persisted on disk and reloads via RollbackStore::with_dir
+    let receipt_path = dir.join(format!("{snap_id}.rollback.json"));
+    assert!(
+        receipt_path.is_file(),
+        "expected persisted receipt at {}",
+        receipt_path.display()
+    );
+    let reloaded_store = Arc::new(RollbackStore::with_dir(&dir).unwrap());
+    let reloaded_snap = reloaded_store.get(snap_id).unwrap().expect("reloaded snapshot");
+    assert_eq!(reloaded_snap.action, "osint.set-dns.apply");
+
+    // 2. Run in-process stdio with reloaded store + subprocess #2 to verify guap/rollback works
+    let ctx = NetContext::offline(OfflineConfig::default());
+    let rb_reqs = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "guap/rollback",
+            "params": { "snapshot": reloaded_snap, "dry_run": true }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "guap/rollback",
+            "params": { "snapshot": snap, "dry_run": false, "confirm_destructive": true }
+        })
+        .to_string(),
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut out_inproc = Vec::new();
+    run_stdio_with_rollback_store(
+        &ctx,
+        PolicyMode::AllowMutating,
+        Arc::clone(&reloaded_store),
+        BufReader::new(Cursor::new(rb_reqs.as_bytes())),
+        &mut out_inproc,
+    )
+    .unwrap();
+    let inproc_lines: Vec<Value> = String::from_utf8(out_inproc)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(inproc_lines.len(), 2);
+    assert_eq!(inproc_lines[0]["result"]["structuredContent"]["dry_run"], json!(true));
+    assert_eq!(inproc_lines[1]["result"]["structuredContent"]["dry_run"], json!(false));
+
+    // Also run subprocess #2 with --rollback-dir to exercise CLI + stdio guap/rollback end-to-end
+    let mut child2 = Command::new(bin)
+        .args(["--offline", "--allow-mutating", "--rollback-dir"])
+        .arg(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn child2 net2rust-mcp with --rollback-dir");
+    child2.stdin.as_mut().unwrap().write_all(rb_reqs.as_bytes()).unwrap();
+    let out2 = child2.wait_with_output().unwrap();
+    assert!(out2.status.success());
+    let child2_lines: Vec<Value> = String::from_utf8(out2.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(child2_lines.len(), 2);
+    assert_eq!(child2_lines[0]["result"]["isError"], json!(false));
+    assert_eq!(child2_lines[1]["result"]["isError"], json!(false));
+    assert_eq!(
+        child2_lines[1]["result"]["structuredContent"]["restore_servers"],
+        json!(["1.1.1.1", "1.0.0.1"])
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

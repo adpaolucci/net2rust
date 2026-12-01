@@ -70,6 +70,147 @@ struct ParsedRouteSpec {
     metric: u32,
 }
 
+fn validate_rollback_snapshot(expected_action: &str, snapshot: &RollbackSnapshot) -> Result<(), McpToolError> {
+    if snapshot.action != expected_action {
+        return Err(McpToolError::InvalidParams(format!(
+            "rollback snapshot action '{}' does not match '{expected_action}'",
+            snapshot.action
+        )));
+    }
+    if !snapshot.restorable {
+        return Err(McpToolError::InvalidParams(format!(
+            "rollback snapshot '{}' for '{expected_action}' is marked non-restorable",
+            snapshot.snapshot_id
+        )));
+    }
+    Ok(())
+}
+
+fn route_matches_spec(r: &RawRouteRow, spec: &ParsedRouteSpec) -> bool {
+    let idx_ok = spec.interface_index.is_none_or(|i| r.interface_index == i);
+    let alias_ok = spec.interface_alias.as_deref().is_none_or(|a| {
+        r.interface_alias
+            .as_deref()
+            .is_some_and(|ra| ra.eq_ignore_ascii_case(a))
+    });
+    r.destination == spec.destination
+        && r.prefix_length == spec.prefix_length
+        && r.next_hop == spec.next_hop
+        && idx_ok
+        && alias_ok
+}
+
+fn parse_route_spec_from_state(state: &Value) -> Result<ParsedRouteSpec, McpToolError> {
+    let obj = state
+        .as_object()
+        .ok_or_else(|| McpToolError::InvalidParams("rollback route state must be a JSON object".to_string()))?;
+
+    let dest_str = required_str(obj, "destination")?;
+    let destination = IpAddr::from_str(dest_str)
+        .map_err(|_| McpToolError::InvalidParams(format!("invalid rollback destination IP '{dest_str}'")))?;
+
+    let prefix_u64 = obj
+        .get("prefix_length")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| McpToolError::InvalidParams("missing integer 'prefix_length' in rollback state".to_string()))?;
+    let prefix_length = u8::try_from(prefix_u64)
+        .map_err(|_| McpToolError::InvalidParams("'prefix_length' out of u8 range".to_string()))?;
+    match (destination, prefix_length) {
+        (IpAddr::V4(_), p) if p <= 32 => {}
+        (IpAddr::V6(_), p) if p <= 128 => {}
+        _ => {
+            return Err(McpToolError::InvalidParams(format!(
+                "invalid prefix_length {prefix_length} for destination {destination}"
+            )));
+        }
+    }
+
+    let next_hop_str = required_str(obj, "next_hop")?;
+    let next_hop = IpAddr::from_str(next_hop_str)
+        .map_err(|_| McpToolError::InvalidParams(format!("invalid rollback next_hop IP '{next_hop_str}'")))?;
+    match (destination, next_hop) {
+        (IpAddr::V4(_), IpAddr::V4(_)) | (IpAddr::V6(_), IpAddr::V6(_)) => {}
+        _ => {
+            return Err(McpToolError::InvalidParams(
+                "rollback destination and next_hop IP address families must match".to_string(),
+            ));
+        }
+    }
+
+    let interface_index = match obj.get("interface_index") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let idx = v
+                .as_u64()
+                .ok_or_else(|| McpToolError::InvalidParams("interface_index must be an integer".to_string()))?;
+            let idx_u32 = u32::try_from(idx)
+                .ok()
+                .filter(|&i| i >= 1)
+                .ok_or_else(|| McpToolError::InvalidParams("interface_index must be >= 1".to_string()))?;
+            Some(idx_u32)
+        }
+    };
+
+    let interface_alias = match obj.get("interface_alias") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let alias =
+                v.as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
+                    McpToolError::InvalidParams("interface_alias must be a non-empty string".to_string())
+                })?;
+            Some(alias.to_string())
+        }
+    };
+
+    if interface_index.is_none() && interface_alias.is_none() {
+        return Err(McpToolError::InvalidParams(
+            "rollback route state must include interface_index or interface_alias".to_string(),
+        ));
+    }
+
+    let metric = match obj.get("metric") {
+        None | Some(Value::Null) => 0,
+        Some(v) => {
+            let m = v
+                .as_u64()
+                .ok_or_else(|| McpToolError::InvalidParams("metric must be an integer".to_string()))?;
+            u32::try_from(m)
+                .ok()
+                .filter(|&x| x <= 4_294_967_294)
+                .ok_or_else(|| McpToolError::InvalidParams("metric must be <= 4294967294".to_string()))?
+        }
+    };
+
+    Ok(ParsedRouteSpec {
+        destination,
+        prefix_length,
+        next_hop,
+        interface_index,
+        interface_alias,
+        metric,
+    })
+}
+
+fn find_route_in_ctx(ctx: &NetContext, spec: &ParsedRouteSpec) -> Result<Option<RawRouteRow>, McpToolError> {
+    let routes = match &ctx.mode {
+        ExecutionMode::Offline(cfg) => offline::load_routes(cfg)?,
+        ExecutionMode::Live => {
+            #[cfg(windows)]
+            {
+                crate::win32_iphelper::query_routes_live()?
+            }
+            #[cfg(not(windows))]
+            {
+                return Err(NetError::NotSupported(
+                    "IpHelper route management is only available on Windows".to_string(),
+                )
+                .into());
+            }
+        }
+    };
+    Ok(routes.into_iter().find(|r| route_matches_spec(r, spec)))
+}
+
 fn parse_route_spec(args: &Value, require_or_allow_metric: bool) -> Result<ParsedRouteSpec, McpToolError> {
     let obj = args
         .as_object()
@@ -434,20 +575,38 @@ impl AddRouteAction {
     fn build_snapshot(&self, spec: &ParsedRouteSpec) -> RollbackSnapshot {
         let target = format!("{}/{} via {}", spec.destination, spec.prefix_length, spec.next_hop);
         let existed_before = match &self.ctx.mode {
-            ExecutionMode::Offline(cfg) => offline::load_routes(cfg).ok().is_some_and(|routes| {
-                routes.iter().any(|r| {
-                    r.destination == spec.destination
-                        && r.prefix_length == spec.prefix_length
-                        && r.next_hop == spec.next_hop
-                        && spec.interface_index.is_none_or(|i| r.interface_index == i)
-                })
-            }),
-            ExecutionMode::Live => false,
+            ExecutionMode::Offline(cfg) => offline::load_routes(cfg)
+                .ok()
+                .is_some_and(|routes| routes.iter().any(|r| route_matches_spec(r, spec))),
+            ExecutionMode::Live => {
+                #[cfg(windows)]
+                {
+                    crate::win32_iphelper::query_routes_live()
+                        .ok()
+                        .is_some_and(|routes| routes.iter().any(|r| route_matches_spec(r, spec)))
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            }
+        };
+
+        let restorable = !existed_before;
+        let restore_hint = if existed_before {
+            format!(
+                "Route {target} already existed prior to {ACTION_ID_ROUTES_ADD}; automated rollback will not delete pre-existing routes."
+            )
+        } else {
+            format!(
+                "Invoke {ACTION_ID_ROUTES_DELETE} for {target} (interface_index={:?}, interface_alias={:?})",
+                spec.interface_index, spec.interface_alias
+            )
         };
 
         RollbackSnapshot::new(
             ACTION_ID_ROUTES_ADD,
-            target.clone(),
+            target,
             json!({
                 "existed_before": existed_before,
                 "planned_route": {
@@ -459,11 +618,8 @@ impl AddRouteAction {
                     "metric": spec.metric,
                 }
             }),
-            format!(
-                "Invoke {ACTION_ID_ROUTES_DELETE} for {target} (interface_index={:?}, interface_alias={:?})",
-                spec.interface_index, spec.interface_alias
-            ),
-            true,
+            restore_hint,
+            restorable,
         )
     }
 }
@@ -566,6 +722,112 @@ impl ActionCommand for AddRouteAction {
             "rollback_snapshot": recorded,
         }))
     }
+
+    fn supports_rollback(&self) -> bool {
+        true
+    }
+
+    fn rollback(&self, snapshot: &RollbackSnapshot, dry_run: bool) -> Result<Value, McpToolError> {
+        validate_rollback_snapshot(self.command_id(), snapshot)?;
+        match snapshot.before_state.get("existed_before").and_then(Value::as_bool) {
+            Some(false) => {}
+            Some(true) => {
+                return Err(McpToolError::InvalidParams(
+                    "cannot rollback sockets.routes.add: route already existed prior to execution".to_string(),
+                ));
+            }
+            None => {
+                return Err(McpToolError::InvalidParams(
+                    "cannot rollback sockets.routes.add: rollback snapshot missing boolean 'existed_before'"
+                        .to_string(),
+                ));
+            }
+        }
+
+        let planned = snapshot
+            .before_state
+            .get("planned_route")
+            .ok_or_else(|| McpToolError::InvalidParams("rollback snapshot missing 'planned_route'".to_string()))?;
+        let spec = parse_route_spec_from_state(planned)?;
+        let existing = find_route_in_ctx(&self.ctx, &spec)?;
+        let already_at_target = existing.is_none();
+
+        let route_json = json!({
+            "destination": spec.destination.to_string(),
+            "prefix_length": spec.prefix_length,
+            "next_hop": spec.next_hop.to_string(),
+            "interface_index": spec.interface_index,
+            "interface_alias": spec.interface_alias,
+        });
+
+        if dry_run {
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": true,
+                "applied": false,
+                "already_at_target": already_at_target,
+                "would_delete": route_json,
+            }));
+        }
+
+        if already_at_target {
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": false,
+                "applied": false,
+                "already_at_target": true,
+                "deleted": false,
+                "route": route_json,
+            }));
+        }
+
+        match &self.ctx.mode {
+            ExecutionMode::Offline(cfg) => {
+                offline::delete_offline_route(
+                    cfg,
+                    spec.destination,
+                    spec.prefix_length,
+                    spec.next_hop,
+                    spec.interface_index,
+                    spec.interface_alias.as_deref(),
+                )?;
+            }
+            ExecutionMode::Live => {
+                #[cfg(windows)]
+                {
+                    crate::win32_iphelper::delete_route_live(
+                        spec.destination,
+                        spec.prefix_length,
+                        spec.next_hop,
+                        spec.interface_index,
+                        spec.interface_alias.as_deref(),
+                    )?;
+                }
+                #[cfg(not(windows))]
+                {
+                    return Err(NetError::NotSupported(
+                        "DeleteIpForwardEntry2 is only available on Windows".to_string(),
+                    )
+                    .into());
+                }
+            }
+        }
+
+        Ok(json!({
+            "command": self.command_id(),
+            "rollback": true,
+            "snapshot_id": snapshot.snapshot_id,
+            "dry_run": false,
+            "applied": true,
+            "already_at_target": false,
+            "deleted": true,
+            "route": route_json,
+        }))
+    }
 }
 
 // 3. sockets.routes.delete (DeleteIpForwardEntry2)
@@ -602,23 +864,12 @@ impl DeleteRouteAction {
             }
         };
 
-        routes.into_iter().find(|r| {
-            let idx_ok = spec.interface_index.is_none_or(|i| r.interface_index == i);
-            let alias_ok = spec.interface_alias.as_deref().is_none_or(|a| {
-                r.interface_alias
-                    .as_deref()
-                    .is_some_and(|ra| ra.eq_ignore_ascii_case(a))
-            });
-            r.destination == spec.destination
-                && r.prefix_length == spec.prefix_length
-                && r.next_hop == spec.next_hop
-                && idx_ok
-                && alias_ok
-        })
+        routes.into_iter().find(|r| route_matches_spec(r, spec))
     }
 
     fn snapshot_for_route(spec: &ParsedRouteSpec, existing: Option<&RawRouteRow>) -> RollbackSnapshot {
         let target = format!("{}/{} via {}", spec.destination, spec.prefix_length, spec.next_hop);
+        let restorable = existing.is_some();
         let (before_state, restore_hint) = match existing {
             Some(row) => (
                 json!({
@@ -646,12 +897,11 @@ impl DeleteRouteAction {
                     "interface_alias": spec.interface_alias,
                 }),
                 format!(
-                    "Invoke {ACTION_ID_ROUTES_ADD} with destination={}/{}, next_hop={}, interface_index={:?}",
-                    spec.destination, spec.prefix_length, spec.next_hop, spec.interface_index
+                    "Target route {target} was not found prior to {ACTION_ID_ROUTES_DELETE}; no route metadata available to recreate."
                 ),
             ),
         };
-        RollbackSnapshot::new(ACTION_ID_ROUTES_DELETE, target, before_state, restore_hint, true)
+        RollbackSnapshot::new(ACTION_ID_ROUTES_DELETE, target, before_state, restore_hint, restorable)
     }
 }
 
@@ -751,6 +1001,102 @@ impl ActionCommand for DeleteRouteAction {
                 "interface_alias": spec.interface_alias,
             },
             "rollback_snapshot": recorded,
+        }))
+    }
+
+    fn supports_rollback(&self) -> bool {
+        true
+    }
+
+    fn rollback(&self, snapshot: &RollbackSnapshot, dry_run: bool) -> Result<Value, McpToolError> {
+        validate_rollback_snapshot(self.command_id(), snapshot)?;
+        if snapshot.before_state.get("found").and_then(Value::as_bool) != Some(true) {
+            return Err(McpToolError::InvalidParams(
+                "cannot rollback sockets.routes.delete: route was not found prior to deletion".to_string(),
+            ));
+        }
+
+        let spec = parse_route_spec_from_state(&snapshot.before_state)?;
+        let existing = find_route_in_ctx(&self.ctx, &spec)?;
+        let already_at_target = existing.is_some();
+
+        let route_json = json!({
+            "destination": spec.destination.to_string(),
+            "prefix_length": spec.prefix_length,
+            "next_hop": spec.next_hop.to_string(),
+            "interface_index": spec.interface_index,
+            "interface_alias": spec.interface_alias,
+            "metric": spec.metric,
+        });
+
+        if dry_run {
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": true,
+                "applied": false,
+                "already_at_target": already_at_target,
+                "would_add": route_json,
+            }));
+        }
+
+        if already_at_target {
+            return Ok(json!({
+                "command": self.command_id(),
+                "rollback": true,
+                "snapshot_id": snapshot.snapshot_id,
+                "dry_run": false,
+                "applied": false,
+                "already_at_target": true,
+                "added": false,
+                "route": route_json,
+            }));
+        }
+
+        match &self.ctx.mode {
+            ExecutionMode::Offline(cfg) => {
+                offline::add_offline_route(
+                    cfg,
+                    spec.destination,
+                    spec.prefix_length,
+                    spec.next_hop,
+                    spec.interface_index,
+                    spec.interface_alias.as_deref(),
+                    spec.metric,
+                )?;
+            }
+            ExecutionMode::Live => {
+                #[cfg(windows)]
+                {
+                    crate::win32_iphelper::add_route_live(
+                        spec.destination,
+                        spec.prefix_length,
+                        spec.next_hop,
+                        spec.interface_index,
+                        spec.interface_alias.as_deref(),
+                        spec.metric,
+                    )?;
+                }
+                #[cfg(not(windows))]
+                {
+                    return Err(NetError::NotSupported(
+                        "CreateIpForwardEntry2 is only available on Windows".to_string(),
+                    )
+                    .into());
+                }
+            }
+        }
+
+        Ok(json!({
+            "command": self.command_id(),
+            "rollback": true,
+            "snapshot_id": snapshot.snapshot_id,
+            "dry_run": false,
+            "applied": true,
+            "already_at_target": false,
+            "added": true,
+            "route": route_json,
         }))
     }
 }

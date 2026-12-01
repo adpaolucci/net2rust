@@ -1,9 +1,10 @@
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::Parser;
-use guap_mcp::PolicyMode;
+use guap_mcp::{PolicyMode, RollbackStore};
 use net2rust_core::{NetContext, OfflineConfig};
 use tracing_subscriber::EnvFilter;
 
@@ -33,6 +34,10 @@ struct Args {
     /// Optional PCAP/PCAPNG file path for offline capture tools (activates offline mode)
     #[arg(long, value_name = "PATH")]
     pcap: Option<PathBuf>,
+
+    /// Optional directory for persisting RollbackSnapshot JSON receipts (0700 on Unix)
+    #[arg(long, value_name = "PATH")]
+    rollback_dir: Option<PathBuf>,
 }
 
 fn init_tracing() {
@@ -61,7 +66,11 @@ fn main() -> anyhow::Result<()> {
 
     let policy = PolicyMode::from_flags(args.allow_mutating, args.dry_run_only);
     let ctx = build_context(&args);
-    let registry = net2rust_mcp::build_registry(&ctx, policy);
+    let store = match &args.rollback_dir {
+        Some(dir) => Arc::new(RollbackStore::with_dir(dir)?),
+        None => Arc::new(RollbackStore::in_memory()),
+    };
+    let registry = net2rust_mcp::build_registry_with_rollback_store(&ctx, policy, store);
     if args.tools {
         println!("{}", serde_json::to_string_pretty(&registry.list_tools())?);
         return Ok(());
@@ -96,5 +105,16 @@ mod tests {
             PolicyMode::from_flags(dry_only_args.allow_mutating, dry_only_args.dry_run_only),
             PolicyMode::DryRunOnly
         );
+        assert_eq!(dry_only_args.rollback_dir, None);
+
+        let rb_args = Args::try_parse_from([
+            "net2rust-mcp",
+            "--offline",
+            "--allow-mutating",
+            "--rollback-dir",
+            "custom_rb_dir",
+        ])
+        .unwrap();
+        assert_eq!(rb_args.rollback_dir, Some(PathBuf::from("custom_rb_dir")));
     }
 }

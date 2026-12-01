@@ -1010,4 +1010,214 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_sockets_route_rollback_roundtrip_and_non_restorable() {
+        let ctx = NetContext::offline(OfflineConfig {
+            scenario: Some("sockets_rollback_roundtrip".to_string()),
+            ..Default::default()
+        });
+        let store = Arc::new(guap_mcp::RollbackStore::in_memory());
+        let mut reg = guap_mcp::McpServerRegistry::new(guap_mcp::PolicyMode::AllowMutating);
+        for p in providers(&ctx) {
+            reg.register_table(p);
+        }
+        for a in actions_with_rollback_store(&ctx, Arc::clone(&store)) {
+            match a.command_id() {
+                "sockets.routes.add" | "sockets.routes.delete" => assert!(a.supports_rollback()),
+                "sockets.ports.close" => assert!(!a.supports_rollback()),
+                other => panic!("unexpected action {other}"),
+            }
+            reg.register_action(a);
+        }
+
+        // 1. AddRouteAction on new route -> existed_before=false, restorable=true -> rollback(dry_run) -> rollback(live)
+        let add_res = reg
+            .dispatch(
+                "sockets.routes.add",
+                &json!({
+                    "destination": "10.77.0.0/16",
+                    "next_hop": "192.168.1.1",
+                    "interface_index": 12,
+                    "interface_alias": "Ethernet",
+                    "metric": 45,
+                    "dry_run": false,
+                    "confirm_destructive": true
+                }),
+            )
+            .unwrap();
+        let add_snap: guap_mcp::RollbackSnapshot =
+            serde_json::from_value(add_res["rollback_snapshot"].clone()).unwrap();
+        assert_eq!(add_snap.before_state["existed_before"], json!(false));
+        assert!(add_snap.restorable);
+        assert_eq!(
+            reg.dispatch("sockets.routes", &json!({})).unwrap()["total_rows"],
+            json!(4)
+        );
+
+        let add_rb_dry = reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "guap/rollback",
+                "params": { "snapshot": add_snap, "dry_run": true }
+            }))
+            .unwrap();
+        assert_eq!(
+            add_rb_dry["result"]["structuredContent"]["already_at_target"],
+            json!(false)
+        );
+        assert_eq!(
+            reg.dispatch("sockets.routes", &json!({})).unwrap()["total_rows"],
+            json!(4)
+        );
+
+        let add_rb_live = reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "guap/rollback",
+                "params": { "snapshot": add_snap, "dry_run": false, "confirm_destructive": true }
+            }))
+            .unwrap();
+        assert_eq!(add_rb_live["result"]["structuredContent"]["applied"], json!(true));
+        assert_eq!(
+            reg.dispatch("sockets.routes", &json!({})).unwrap()["total_rows"],
+            json!(3)
+        );
+
+        // 2. AddRouteAction dry-run on pre-existing route (192.168.1.0/24 via 0.0.0.0 on Ethernet) -> existed_before=true, restorable=false
+        let existing_preview = reg
+            .dispatch(
+                "sockets.routes.add",
+                &json!({
+                    "destination": "192.168.1.0/24",
+                    "next_hop": "0.0.0.0",
+                    "interface_alias": "Ethernet",
+                    "dry_run": true
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            existing_preview["rollback_snapshot"]["before_state"]["existed_before"],
+            json!(true)
+        );
+        assert_eq!(existing_preview["rollback_snapshot"]["restorable"], json!(false));
+
+        // 3. DeleteRouteAction on existing route (192.168.1.0/24) -> found=true, restorable=true -> rollback restores route + metric 281
+        let del_res = reg
+            .dispatch(
+                "sockets.routes.delete",
+                &json!({
+                    "destination": "192.168.1.0/24",
+                    "next_hop": "0.0.0.0",
+                    "interface_alias": "Ethernet",
+                    "dry_run": false,
+                    "confirm_destructive": true
+                }),
+            )
+            .unwrap();
+        let del_snap: guap_mcp::RollbackSnapshot =
+            serde_json::from_value(del_res["rollback_snapshot"].clone()).unwrap();
+        assert_eq!(del_snap.before_state["found"], json!(true));
+        assert_eq!(del_snap.before_state["metric"], json!(281));
+        assert!(del_snap.restorable);
+        assert_eq!(
+            reg.dispatch("sockets.routes", &json!({})).unwrap()["total_rows"],
+            json!(2)
+        );
+
+        let del_rb_dry = reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "guap/rollback",
+                "params": { "snapshot": del_snap, "dry_run": true }
+            }))
+            .unwrap();
+        assert_eq!(
+            del_rb_dry["result"]["structuredContent"]["already_at_target"],
+            json!(false)
+        );
+        assert_eq!(
+            reg.dispatch("sockets.routes", &json!({})).unwrap()["total_rows"],
+            json!(2)
+        );
+
+        let del_rb_live = reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "guap/rollback",
+                "params": { "snapshot": del_snap, "dry_run": false, "confirm_destructive": true }
+            }))
+            .unwrap();
+        assert_eq!(del_rb_live["result"]["structuredContent"]["applied"], json!(true));
+        let routes_after = reg.dispatch("sockets.routes", &json!({})).unwrap();
+        assert_eq!(routes_after["total_rows"], json!(3));
+
+        // 4. DeleteRouteAction dry-run on missing route -> found=false, restorable=false
+        let missing_del = reg
+            .dispatch(
+                "sockets.routes.delete",
+                &json!({
+                    "destination": "10.88.0.0/16",
+                    "next_hop": "192.168.1.1",
+                    "interface_index": 12,
+                    "dry_run": true
+                }),
+            )
+            .unwrap();
+        assert_eq!(missing_del["rollback_snapshot"]["before_state"]["found"], json!(false));
+        assert_eq!(missing_del["rollback_snapshot"]["restorable"], json!(false));
+
+        // 5. ClosePortAction is non_restorable and guap/rollback returns -32602
+        let close_res = reg
+            .dispatch(
+                "sockets.ports.close",
+                &json!({
+                    "local_addr": "192.168.1.50",
+                    "local_port": 54321,
+                    "remote_addr": "93.184.216.34",
+                    "remote_port": 443,
+                    "dry_run": false,
+                    "confirm_destructive": true
+                }),
+            )
+            .unwrap();
+        let close_snap = close_res["rollback_snapshot"].clone();
+        assert_eq!(close_snap["restorable"], json!(false));
+        let close_rb_err = reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "guap/rollback",
+                "params": { "snapshot": close_snap, "dry_run": false, "confirm_destructive": true }
+            }))
+            .unwrap();
+        assert_eq!(
+            close_rb_err["error"]["code"],
+            json!(guap_mcp::JsonRpcError::INVALID_PARAMS)
+        );
+
+        // 6. AddRouteAction::rollback rejects missing existed_before fail-closed
+        let mut missing_existed = add_snap;
+        missing_existed
+            .before_state
+            .as_object_mut()
+            .unwrap()
+            .remove("existed_before");
+        let missing_existed_err = reg
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "guap/rollback",
+                "params": { "snapshot": missing_existed, "dry_run": false, "confirm_destructive": true }
+            }))
+            .unwrap();
+        assert_eq!(
+            missing_existed_err["error"]["code"],
+            json!(guap_mcp::JsonRpcError::INVALID_PARAMS)
+        );
+    }
 }

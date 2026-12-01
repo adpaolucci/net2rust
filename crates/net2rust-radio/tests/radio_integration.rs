@@ -3,10 +3,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use guap_mcp::{McpServerRegistry, McpToolError, PolicyMode};
+use guap_mcp::{JsonRpcError, McpServerRegistry, McpToolError, PolicyMode, RollbackSnapshot, RollbackStore};
 use guap_table::{CellValue, TableProvider, TableQuery};
 use net2rust_core::{DomainCrateExport, FORBIDDEN_WLAN_PROFILE_FLAG, MacAddr, NetContext, OfflineConfig};
-use net2rust_radio::backend::{BluetoothClassicDevice, OfflineMockRadioBackend};
+use net2rust_radio::backend::{BluetoothClassicDevice, OfflineMockRadioBackend, UnsupportedRadioBackend, WlanBackend};
 use net2rust_radio::ble_ad::{encode_ad_sections, parse_ble_ad};
 use net2rust_radio::bt_cod::decode_cod;
 use net2rust_radio::bt_lookup::{lookup_company_id, lookup_oui, mac_from_bt_u64};
@@ -14,9 +14,10 @@ use net2rust_radio::bt_tools::{BtLogEventType, diff_snapshots, snapshot_from_dev
 use net2rust_radio::ie_parser::parse_ie_stream;
 use net2rust_radio::wlan_xml::{parse_wlan_profile_xml, set_connection_mode_xml};
 use net2rust_radio::{
-    RadioDomain, actions, actions_with_backend, providers, providers_with_backends, tool_descriptors,
+    RadioDomain, actions, actions_with_backend, actions_with_backend_and_rollback_store, providers,
+    providers_with_backends, tool_descriptors,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn find_provider<'a>(list: &'a [Arc<dyn TableProvider>], tool_id: &str) -> &'a Arc<dyn TableProvider> {
     list.iter()
@@ -394,4 +395,306 @@ fn test_live_mode_probe_is_graceful_without_panics() {
         // Must either succeed (if hardware/permission available) or return a structured TableError::Provider without panicking.
         let _ = p.query(&TableQuery::default());
     }
+}
+
+fn rpc_radio(reg: &McpServerRegistry, method: &str, params: Value) -> Value {
+    let resp = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params
+        }))
+        .expect("JSON-RPC response");
+    assert!(resp.get("error").is_none(), "unexpected RPC error for {method}: {resp}");
+    resp["result"]["structuredContent"]
+        .as_object()
+        .map(|_| resp["result"]["structuredContent"].clone())
+        .unwrap_or_else(|| {
+            let text = resp["result"]["content"][0]["text"]
+                .as_str()
+                .expect("tools/call text payload");
+            serde_json::from_str(text).expect("valid JSON in tools/call text")
+        })
+}
+
+#[test]
+fn test_radio_rollback_roundtrip_and_non_restorable_delete() {
+    let ctx = NetContext::offline(OfflineConfig::default());
+    let shared_backend = Arc::new(OfflineMockRadioBackend::default());
+    let store = Arc::new(RollbackStore::in_memory());
+    let provs = providers_with_backends(&ctx, Arc::clone(&shared_backend) as _, Arc::clone(&shared_backend) as _);
+    let acts = actions_with_backend_and_rollback_store(Arc::clone(&shared_backend) as _, Arc::clone(&store));
+
+    let mut reg = McpServerRegistry::new(PolicyMode::AllowMutating);
+    for p in &provs {
+        reg.register_table(Arc::clone(p));
+    }
+    for a in &acts {
+        match a.command_id() {
+            "radio.wifi-profiles.delete" => assert!(!a.supports_rollback()),
+            _ => assert!(a.supports_rollback(), "{} should support rollback", a.command_id()),
+        }
+        reg.register_action(Arc::clone(a));
+    }
+
+    // 1. set-order: LabHidden pos 2 -> 0 -> rollback(dry_run) -> rollback(live) -> pos 2
+    let order_res = rpc_radio(
+        &reg,
+        "tools/call",
+        json!({
+            "name": "radio.wifi-profiles.set-order",
+            "arguments": { "profile_name": "LabHidden", "position": 0, "confirm_destructive": true, "dry_run": false }
+        }),
+    );
+    let order_snap = order_res["rollback_snapshot"].clone();
+    assert_eq!(order_snap["before_state"]["previous_position"], json!(2));
+    assert_eq!(
+        find_provider(&provs, "radio.wifi-profiles")
+            .query(&TableQuery::default())
+            .unwrap()
+            .rows[0]
+            .cells[0],
+        CellValue::Text("LabHidden".to_string())
+    );
+
+    let order_rb_dry = rpc_radio(
+        &reg,
+        "guap/rollback",
+        json!({ "snapshot": order_snap, "dry_run": true }),
+    );
+    assert_eq!(order_rb_dry["dry_run"], json!(true));
+    assert_eq!(order_rb_dry["already_at_target"], json!(false));
+
+    let order_rb_live = rpc_radio(
+        &reg,
+        "guap/rollback",
+        json!({ "snapshot": order_snap, "dry_run": false, "confirm_destructive": true }),
+    );
+    assert_eq!(order_rb_live["applied"], json!(true));
+    assert_eq!(
+        find_provider(&provs, "radio.wifi-profiles")
+            .query(&TableQuery::default())
+            .unwrap()
+            .rows[2]
+            .cells[0],
+        CellValue::Text("LabHidden".to_string())
+    );
+
+    // 2. toggle-auto: LabHidden manual -> auto -> rollback(dry_run) -> rollback(live) -> manual
+    let toggle_res = rpc_radio(
+        &reg,
+        "tools/call",
+        json!({
+            "name": "radio.wifi-profiles.toggle-auto",
+            "arguments": { "profile_name": "LabHidden", "auto_connect": true, "confirm_destructive": true, "dry_run": false }
+        }),
+    );
+    let toggle_snap = toggle_res["rollback_snapshot"].clone();
+    assert_eq!(toggle_res["result"]["connection_mode"], json!("auto"));
+
+    let toggle_rb_dry = rpc_radio(
+        &reg,
+        "guap/rollback",
+        json!({ "snapshot": toggle_snap, "dry_run": true }),
+    );
+    assert_eq!(toggle_rb_dry["preview"]["target_mode"], json!("manual"));
+
+    let toggle_rb_live = rpc_radio(
+        &reg,
+        "guap/rollback",
+        json!({ "snapshot": toggle_snap, "dry_run": false, "confirm_destructive": true }),
+    );
+    assert_eq!(toggle_rb_live["applied"], json!(true));
+    assert_eq!(toggle_rb_live["result"]["connection_mode"], json!("manual"));
+
+    // 3a. hosted.start when Idle -> Active -> rollback -> Idle
+    let start_res = rpc_radio(
+        &reg,
+        "tools/call",
+        json!({
+            "name": "radio.wifi-hosted.start",
+            "arguments": { "ssid": "TempAP", "max_peers": 5, "confirm_destructive": true, "dry_run": false }
+        }),
+    );
+    let start_snap = start_res["rollback_snapshot"].clone();
+    assert_eq!(shared_backend.hosted_network_status().unwrap().state, "Active");
+    let start_rb_dry = rpc_radio(
+        &reg,
+        "guap/rollback",
+        json!({ "snapshot": start_snap, "dry_run": true }),
+    );
+    assert_eq!(start_rb_dry["preview"]["action"], json!("stop"));
+    let start_rb_live = rpc_radio(
+        &reg,
+        "guap/rollback",
+        json!({ "snapshot": start_snap, "dry_run": false, "confirm_destructive": true }),
+    );
+    assert_eq!(start_rb_live["applied"], json!(true));
+    assert_eq!(shared_backend.hosted_network_status().unwrap().state, "Idle");
+
+    // 3b. hosted.start when already Active(OldAP, 4) -> Active(NewAP, 9) -> rollback restores Active(OldAP, 4)
+    shared_backend.start_hosted_network(Some("OldAP"), Some(4)).unwrap();
+    let start2_res = rpc_radio(
+        &reg,
+        "tools/call",
+        json!({
+            "name": "radio.wifi-hosted.start",
+            "arguments": { "ssid": "NewAP", "max_peers": 9, "confirm_destructive": true, "dry_run": false }
+        }),
+    );
+    let start2_snap = start2_res["rollback_snapshot"].clone();
+    let start2_rb = rpc_radio(
+        &reg,
+        "guap/rollback",
+        json!({ "snapshot": start2_snap, "dry_run": false, "confirm_destructive": true }),
+    );
+    assert_eq!(start2_rb["applied"], json!(true));
+    let status_restored = shared_backend.hosted_network_status().unwrap();
+    assert_eq!(status_restored.state, "Active");
+    assert_eq!(status_restored.ssid.as_deref(), Some("OldAP"));
+    assert_eq!(status_restored.max_peers, 4);
+
+    // 4a. hosted.stop when Active(OldAP, 4) -> Idle -> rollback -> Active(OldAP, 4)
+    let stop_res = rpc_radio(
+        &reg,
+        "tools/call",
+        json!({
+            "name": "radio.wifi-hosted.stop",
+            "arguments": { "force": false, "confirm_destructive": true, "dry_run": false }
+        }),
+    );
+    let stop_snap = stop_res["rollback_snapshot"].clone();
+    assert_eq!(shared_backend.hosted_network_status().unwrap().state, "Idle");
+    let stop_rb = rpc_radio(
+        &reg,
+        "guap/rollback",
+        json!({ "snapshot": stop_snap, "dry_run": false, "confirm_destructive": true }),
+    );
+    assert_eq!(stop_rb["applied"], json!(true));
+    let restarted = shared_backend.hosted_network_status().unwrap();
+    assert_eq!(restarted.state, "Active");
+    assert_eq!(restarted.ssid.as_deref(), Some("OldAP"));
+    assert_eq!(restarted.max_peers, 4);
+
+    // 4b. hosted.stop when Idle -> Idle -> rollback is no-op (remains Idle)
+    shared_backend.stop_hosted_network(false).unwrap();
+    let stop_idle_res = rpc_radio(
+        &reg,
+        "tools/call",
+        json!({
+            "name": "radio.wifi-hosted.stop",
+            "arguments": { "force": false, "confirm_destructive": true, "dry_run": false }
+        }),
+    );
+    let stop_idle_snap = stop_idle_res["rollback_snapshot"].clone();
+    let stop_idle_rb = rpc_radio(
+        &reg,
+        "guap/rollback",
+        json!({ "snapshot": stop_idle_snap, "dry_run": false, "confirm_destructive": true }),
+    );
+    assert_eq!(stop_idle_rb["applied"], json!(false));
+    assert_eq!(stop_idle_rb["already_at_target"], json!(true));
+    assert_eq!(shared_backend.hosted_network_status().unwrap().state, "Idle");
+
+    // 5. delete is non_restorable and guap/rollback returns -32602
+    let del_res = rpc_radio(
+        &reg,
+        "tools/call",
+        json!({
+            "name": "radio.wifi-profiles.delete",
+            "arguments": { "profile_name": "NextGen-6E", "confirm_destructive": true, "dry_run": false }
+        }),
+    );
+    let del_snap = del_res["rollback_snapshot"].clone();
+    assert_eq!(del_snap["restorable"], json!(false));
+    let del_rb_err = reg
+        .handle_jsonrpc_request(&json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "guap/rollback",
+            "params": { "snapshot": del_snap, "dry_run": false, "confirm_destructive": true }
+        }))
+        .unwrap();
+    assert_eq!(del_rb_err["error"]["code"], json!(JsonRpcError::INVALID_PARAMS));
+}
+
+#[test]
+fn test_radio_rollback_fail_closed_on_missing_or_malformed_before_state() {
+    let shared_backend = Arc::new(OfflineMockRadioBackend::default());
+    let store = Arc::new(RollbackStore::in_memory());
+    let acts = actions_with_backend_and_rollback_store(Arc::clone(&shared_backend) as _, Arc::clone(&store));
+    let act_map: HashMap<&str, _> = acts.iter().map(|a| (a.command_id(), Arc::clone(a))).collect();
+
+    let start_act = &act_map["radio.wifi-hosted.start"];
+    let stop_act = &act_map["radio.wifi-hosted.stop"];
+    let toggle_act = &act_map["radio.wifi-profiles.toggle-auto"];
+
+    // 1. Empty before_state: {} on hosted.start and hosted.stop -> InvalidParams (and zero mutations)
+    for (cmd_id, act) in [
+        ("radio.wifi-hosted.start", start_act),
+        ("radio.wifi-hosted.stop", stop_act),
+    ] {
+        let empty_snap = RollbackSnapshot::new(cmd_id, "wifi-hosted", json!({}), "empty before_state", true);
+        let err = act.rollback(&empty_snap, false).unwrap_err();
+        assert!(
+            matches!(err, McpToolError::InvalidParams(_)),
+            "{cmd_id}: expected InvalidParams for empty before_state, got {err:?}"
+        );
+
+        let missing_state_snap = RollbackSnapshot::new(
+            cmd_id,
+            "wifi-hosted",
+            json!({ "previous_status": { "ssid": "OldAP" } }),
+            "missing state",
+            true,
+        );
+        let err2 = act.rollback(&missing_state_snap, false).unwrap_err();
+        assert!(
+            matches!(err2, McpToolError::InvalidParams(_)),
+            "{cmd_id}: expected InvalidParams for missing previous_status.state, got {err2:?}"
+        );
+
+        let active_no_ssid_snap = RollbackSnapshot::new(
+            cmd_id,
+            "wifi-hosted",
+            json!({ "previous_status": { "state": "Active", "max_peers": 8 } }),
+            "active without ssid",
+            true,
+        );
+        let err3 = act.rollback(&active_no_ssid_snap, false).unwrap_err();
+        assert!(
+            matches!(err3, McpToolError::InvalidParams(_)),
+            "{cmd_id}: expected InvalidParams for Active missing ssid, got {err3:?}"
+        );
+    }
+
+    // 2. ToggleAutoConnectAction rejects unrecognized previous_mode when previous_auto_connect is absent
+    let bad_mode_snap = RollbackSnapshot::new(
+        "radio.wifi-profiles.toggle-auto",
+        "{11111111-2222-3333-4444-555555555555}:LabHidden",
+        json!({
+            "interface_guid": "{11111111-2222-3333-4444-555555555555}",
+            "profile_name": "LabHidden",
+            "previous_mode": "invalid_mode"
+        }),
+        "bad previous_mode",
+        true,
+    );
+    let err_mode = toggle_act.rollback(&bad_mode_snap, false).unwrap_err();
+    assert!(matches!(err_mode, McpToolError::InvalidParams(_)));
+
+    assert!(shared_backend.mutation_log().is_empty());
+
+    // 3. UnsupportedRadioBackend on hosted.start dry_run marks snapshot restorable = false
+    let unsupported_acts = actions_with_backend_and_rollback_store(
+        Arc::new(UnsupportedRadioBackend::new("hosted network unavailable")),
+        Arc::clone(&store),
+    );
+    let unsup_start = unsupported_acts
+        .iter()
+        .find(|a| a.command_id() == "radio.wifi-hosted.start")
+        .unwrap();
+    let dry_res = unsup_start.execute(&json!({ "ssid": "TestAP" }), true).unwrap();
+    assert_eq!(dry_res["rollback_snapshot"]["restorable"], json!(false));
 }
