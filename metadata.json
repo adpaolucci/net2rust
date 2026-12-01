@@ -23,346 +23,1036 @@
     "CSV/TSV/JSON/JSONL/HTML/Markdown exports with SHA-256/512 Merkle chain of custody"
   ],
   "mcp_tools_count": 68,
+  "target_mode": "dual",
+  "supported_os": [
+    "windows",
+    "linux",
+    "macos"
+  ],
+  "requires_elevation_live": true,
+  "offline_args": [
+    "--offline",
+    "--pcap"
+  ],
+  "unavailable_reason_offline": null,
   "tools": [
     {
       "id": "sockets.ports",
       "readOnly": true,
-      "summary": "Active TCP/UDP sockets, listening ports, and owning processes"
+      "summary": "Active TCP/UDP sockets, listening ports, and owning processes",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.tcplog",
       "readOnly": true,
-      "summary": "TCP connection open, close, and listen transition log"
+      "summary": "TCP connection open, close, and listen transition log",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.live",
       "readOnly": true,
-      "summary": "Live ETW Kernel-Network TCP/UDP activity monitor"
+      "summary": "Live ETW Kernel-Network TCP/UDP activity monitor",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.app-net",
       "readOnly": true,
-      "summary": "Per-application TCP/UDP network byte and packet counters"
+      "summary": "Per-application TCP/UDP network byte and packet counters",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.proc-tcp",
       "readOnly": true,
-      "summary": "Per-process TCP/UDP connection state summary and throughput"
+      "summary": "Per-process TCP/UDP connection state summary and throughput",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.tcp-errors",
       "readOnly": true,
-      "summary": "TCP connection timeouts, refusals, resets, and retransmissions"
+      "summary": "TCP connection timeouts, refusals, resets, and retransmissions",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.dns-log",
       "readOnly": true,
-      "summary": "Windows DNS client resolver cache and ETW lookup log"
+      "summary": "Windows DNS client resolver cache and ETW lookup log",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.counters",
       "readOnly": true,
-      "summary": "IPv4/IPv6, TCP, UDP, and ICMP protocol stack counters"
+      "summary": "IPv4/IPv6, TCP, UDP, and ICMP protocol stack counters",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.adapter-watch",
       "readOnly": true,
-      "summary": "Network adapter link speed, throughput, errors, and discards monitor"
+      "summary": "Network adapter link speed, throughput, errors, and discards monitor",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.interfaces",
       "readOnly": true,
-      "summary": "Network interfaces, IPv4/IPv6 addresses, gateways, DNS, and DHCP state"
+      "summary": "Network interfaces, IPv4/IPv6 addresses, gateways, DNS, and DHCP state",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.routes",
       "readOnly": true,
-      "summary": "IPv4 and IPv6 routing table with metrics and next-hop gateways"
+      "summary": "IPv4 and IPv6 routing table with metrics and next-hop gateways",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.neighbors",
       "readOnly": true,
-      "summary": "IPv4 ARP and IPv6 NDP neighbor cache table"
+      "summary": "IPv4 ARP and IPv6 NDP neighbor cache table",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "sockets.paths",
       "readOnly": true,
-      "summary": "OS IP path table with next-hop RTT, MTU, and reachability"
+      "summary": "OS IP path table with next-hop RTT, MTU, and reachability",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires access to live OS TCP/UDP socket tables, routing state, or ETW network streams."
     },
     {
       "id": "capture.sniff",
       "readOnly": true,
-      "summary": "Packet and stream summary across NDIS ETW, optional Npcap, and offline PCAP/PCAPNG/ETL"
+      "summary": "Packet and stream summary across NDIS ETW, optional Npcap, and offline PCAP/PCAPNG/ETL",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.traffic",
       "readOnly": true,
-      "summary": "Aggregated network traffic flows with byte and packet totals"
+      "summary": "Aggregated network traffic flows with byte and packet totals",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.http",
       "readOnly": true,
-      "summary": "HTTP request and response header metadata with R4 credential redaction"
+      "summary": "HTTP request and response header metadata with R4 credential redaction",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.dns",
       "readOnly": true,
-      "summary": "Passive DNS queries, answers, TTLs, and response latencies"
+      "summary": "Passive DNS queries, answers, TTLs, and response latencies",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.dhcp",
       "readOnly": true,
-      "summary": "BOOTP and DHCPv4 lease transaction dissector"
+      "summary": "BOOTP and DHCPv4 lease transaction dissector",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.mdns",
       "readOnly": true,
-      "summary": "Multicast DNS (mDNS) and DNS-SD service discovery listener"
+      "summary": "Multicast DNS (mDNS) and DNS-SD service discovery listener",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.whois-lan",
       "readOnly": true,
-      "summary": "Passive LAN host discovery from ARP, DHCP, and broadcast frames"
+      "summary": "Passive LAN host discovery from ARP, DHCP, and broadcast frames",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.cookies",
       "readOnly": true,
-      "summary": "HTTP cookie metadata with R4 session token redaction"
+      "summary": "HTTP cookie metadata with R4 session token redaction",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.website",
       "readOnly": true,
-      "summary": "Reconstructed static HTTP asset URLs and content-type metadata"
+      "summary": "Reconstructed static HTTP asset URLs and content-type metadata",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.latency",
       "readOnly": true,
-      "summary": "Passive TCP SYN to SYN-ACK handshake RTT measurement"
+      "summary": "Passive TCP SYN to SYN-ACK handshake RTT measurement",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": null
     },
     {
       "id": "capture.wifi-mon",
       "readOnly": true,
-      "summary": "802.11 RadioTap, beacon, and probe frame channel analyzer"
+      "summary": "802.11 RadioTap, beacon, and probe frame channel analyzer",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--pcap"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": null
     },
     {
       "id": "lan.ping",
       "readOnly": true,
-      "summary": "Concurrent multi-host ICMP and TCP ping monitor"
+      "summary": "Concurrent multi-host ICMP and TCP ping monitor",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.trace",
       "readOnly": true,
-      "summary": "ICMP traceroute with offline GeoIP and ASN enrichment"
+      "summary": "ICMP traceroute with offline GeoIP and ASN enrichment",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.scan",
       "readOnly": true,
-      "summary": "Subnet host and TCP port scanner combining ARP, ICMP, NetBIOS, and DNS"
+      "summary": "Subnet host and TCP port scanner combining ARP, ICMP, NetBIOS, and DNS",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.wnetwatcher",
       "readOnly": true,
-      "summary": "LAN device ARP inventory with OUI vendor and reverse DNS resolution"
+      "summary": "LAN device ARP inventory with OUI vendor and reverse DNS resolution",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.connect-log",
       "readOnly": true,
-      "summary": "LAN host arrival and departure diff logger"
+      "summary": "LAN host arrival and departure diff logger",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.wol",
       "readOnly": true,
-      "summary": "Wake-on-LAN host inventory with MAC addresses and broadcast targets"
+      "summary": "Wake-on-LAN host inventory with MAC addresses and broadcast targets",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.netbios",
       "readOnly": true,
-      "summary": "UDP 137 NetBIOS NBSTAT computer name and workgroup scanner"
+      "summary": "UDP 137 NetBIOS NBSTAT computer name and workgroup scanner",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.shares",
       "readOnly": true,
-      "summary": "SMB and WNet shared folder enumerator"
+      "summary": "SMB and WNet shared folder enumerator",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.openfiles",
       "readOnly": true,
-      "summary": "SMB server open files inspector via NetFileEnum"
+      "summary": "SMB server open files inspector via NetFileEnum",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.resolve",
       "readOnly": true,
-      "summary": "Parallel DNS forward/reverse and IEEE MAC OUI resolver"
+      "summary": "Parallel DNS forward/reverse and IEEE MAC OUI resolver",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "lan.speedtest",
       "readOnly": true,
-      "summary": "Multi-target HTTP/HTTPS download throughput benchmark"
+      "summary": "Multi-target HTTP/HTTPS download throughput benchmark",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Sends active ICMP/ARP/SMB/DNS probes across live host network interfaces."
     },
     {
       "id": "osint.ipnet",
       "readOnly": true,
-      "summary": "RIR WHOIS and RDAP IP address block ownership lookup"
+      "summary": "RIR WHOIS and RDAP IP address block ownership lookup",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Performs live network WHOIS, RDAP, or DNS queries for osint.ipnet."
     },
     {
       "id": "osint.whosip",
       "readOnly": true,
-      "summary": "IP WHOIS and referral chasing with ASN metadata"
+      "summary": "IP WHOIS and referral chasing with ASN metadata",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Performs live network WHOIS, RDAP, or DNS queries for osint.whosip."
     },
     {
       "id": "osint.ipoffline",
       "readOnly": true,
-      "summary": "Embedded offline GeoIP country and ASN CIDR lookup"
+      "summary": "Embedded offline GeoIP country and ASN CIDR lookup",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--offline"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": null
     },
     {
       "id": "osint.whois-domain",
       "readOnly": true,
-      "summary": "IANA and registrar domain WHOIS and RDAP lookup"
+      "summary": "IANA and registrar domain WHOIS and RDAP lookup",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Performs live network WHOIS, RDAP, or DNS queries for osint.whois-domain."
     },
     {
       "id": "osint.whoiscl",
       "readOnly": true,
-      "summary": "Batch WHOIS query runner for domains and IP addresses"
+      "summary": "Batch WHOIS query runner for domains and IP addresses",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Performs live network WHOIS, RDAP, or DNS queries for osint.whoiscl."
     },
     {
       "id": "osint.dns",
       "readOnly": true,
-      "summary": "Direct RFC 1035 DNS record resolver with UDP-to-TCP fallback"
+      "summary": "Direct RFC 1035 DNS record resolver with UDP-to-TCP fallback",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Performs live network WHOIS, RDAP, or DNS queries for osint.dns."
     },
     {
       "id": "osint.hosting",
       "readOnly": true,
-      "summary": "Aggregated domain infrastructure, DNS, ASN, and hosting profiler"
+      "summary": "Aggregated domain infrastructure, DNS, ASN, and hosting profiler",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Performs live network WHOIS, RDAP, or DNS queries for osint.hosting."
     },
     {
       "id": "osint.oui",
       "readOnly": true,
-      "summary": "Embedded offline IEEE MAC OUI vendor lookup"
+      "summary": "Embedded offline IEEE MAC OUI vendor lookup",
+      "target_mode": "dual",
+      "is_mutating": false,
+      "offline_args": [
+        "--offline"
+      ],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": null
     },
     {
       "id": "osint.set-dns",
       "readOnly": true,
-      "summary": "Interface IPv4/IPv6 DNS configuration inspector"
+      "summary": "Interface IPv4/IPv6 DNS configuration inspector",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Queries live host interface IPv4/IPv6 DNS configuration."
     },
     {
       "id": "osint.net-profiles",
       "readOnly": true,
-      "summary": "Windows NetworkList profile and connectivity inspector"
+      "summary": "Windows NetworkList profile and connectivity inspector",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Queries live Windows NetworkList profile and connectivity state."
     },
     {
       "id": "radio.wifi-info",
       "readOnly": true,
-      "summary": "802.11 Wi-Fi BSS and Information Elements scanner (zero key extraction)"
+      "summary": "802.11 Wi-Fi BSS and Information Elements scanner (zero key extraction)",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "radio.wifi-scan",
       "readOnly": true,
-      "summary": "Wireless network availability and signal quality scanner"
+      "summary": "Wireless network availability and signal quality scanner",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "radio.wifi-console",
       "readOnly": true,
-      "summary": "Streaming Wi-Fi scan table"
+      "summary": "Streaming Wi-Fi scan table",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "radio.wifi-conn",
       "readOnly": true,
-      "summary": "Active Wi-Fi connection PHY, channel, link rates, and RSSI inspector"
+      "summary": "Active Wi-Fi connection PHY, channel, link rates, and RSSI inspector",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "radio.wifi-profiles",
       "readOnly": true,
-      "summary": "Saved WLAN profile metadata with R4 plaintext-key redaction"
+      "summary": "Saved WLAN profile metadata with R4 plaintext-key redaction",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "radio.wifi-hosted",
       "readOnly": true,
-      "summary": "Windows Wireless Hosted Network (SoftAP) status inspector"
+      "summary": "Windows Wireless Hosted Network (SoftAP) status inspector",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "radio.bt-view",
       "readOnly": true,
-      "summary": "Bluetooth Classic device discovery view"
+      "summary": "Bluetooth Classic device discovery view",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "radio.bt-log",
       "readOnly": true,
-      "summary": "Bluetooth device arrival and departure event log"
+      "summary": "Bluetooth device arrival and departure event log",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "radio.bt-cl",
       "readOnly": true,
-      "summary": "Deterministic Bluetooth Classic device enumeration"
+      "summary": "Deterministic Bluetooth Classic device enumeration",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "radio.ble",
       "readOnly": true,
-      "summary": "Bluetooth Low Energy (BLE) advertisement and GATT UUID scanner"
+      "summary": "Bluetooth Low Energy (BLE) advertisement and GATT UUID scanner",
+      "target_mode": "live-host",
+      "is_mutating": false,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Requires live WLAN or Bluetooth radio hardware and OS wireless stack."
     },
     {
       "id": "sockets.ports.close",
       "readOnly": false,
-      "summary": "Terminate an active IPv4 TCP connection using SetTcpEntry (MIB_TCP_STATE_DELETE_TCB)"
+      "summary": "Terminate an active IPv4 TCP connection using SetTcpEntry (MIB_TCP_STATE_DELETE_TCB)",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Modifies live OS TCP socket or routing table state."
     },
     {
       "id": "sockets.routes.add",
       "readOnly": false,
-      "summary": "Add a persistent or active IPv4/IPv6 route via CreateIpForwardEntry2"
+      "summary": "Add a persistent or active IPv4/IPv6 route via CreateIpForwardEntry2",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Modifies live OS TCP socket or routing table state."
     },
     {
       "id": "sockets.routes.delete",
       "readOnly": false,
-      "summary": "Delete an existing IPv4/IPv6 route via DeleteIpForwardEntry2"
+      "summary": "Delete an existing IPv4/IPv6 route via DeleteIpForwardEntry2",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Modifies live OS TCP socket or routing table state."
     },
     {
       "id": "lan.wol.send",
       "readOnly": false,
-      "summary": "Send a 102-byte UDP Wake-on-LAN Magic Packet to wake a host"
+      "summary": "Send a 102-byte UDP Wake-on-LAN Magic Packet to wake a host",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": false,
+      "unavailable_reason_offline": "Transmits live Wake-on-LAN packets or closes live SMB file handles."
     },
     {
       "id": "lan.openfiles.close",
       "readOnly": false,
-      "summary": "Close an open SMB file handle by ID via NetFileClose"
+      "summary": "Close an open SMB file handle by ID via NetFileClose",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Transmits live Wake-on-LAN packets or closes live SMB file handles."
     },
     {
       "id": "osint.set-dns.apply",
       "readOnly": false,
-      "summary": "Apply static DNS servers or reset to DHCP on a network interface"
+      "summary": "Apply static DNS servers or reset to DHCP on a network interface",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows",
+        "linux",
+        "macos"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Modifies live OS interface DNS server configuration."
     },
     {
       "id": "osint.net-profiles.connect",
       "readOnly": false,
-      "summary": "Connect or enable the adapter associated with a Windows NetworkList profile"
+      "summary": "Connect or enable the adapter associated with a Windows NetworkList profile",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Connects or disconnects live Windows NetworkList adapters."
     },
     {
       "id": "osint.net-profiles.disconnect",
       "readOnly": false,
-      "summary": "Disconnect or disable the adapter associated with a Windows NetworkList profile"
+      "summary": "Disconnect or disable the adapter associated with a Windows NetworkList profile",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Connects or disconnects live Windows NetworkList adapters."
     },
     {
       "id": "radio.wifi-profiles.set-order",
       "readOnly": false,
-      "summary": "Set the preference position (0-based) of a saved WLAN profile on a wireless interface"
+      "summary": "Set the preference position (0-based) of a saved WLAN profile on a wireless interface",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Modifies live WLAN profile configuration or Windows SoftAP hosted network state."
     },
     {
       "id": "radio.wifi-profiles.delete",
       "readOnly": false,
-      "summary": "Delete a saved WLAN profile from a wireless interface"
+      "summary": "Delete a saved WLAN profile from a wireless interface",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Modifies live WLAN profile configuration or Windows SoftAP hosted network state."
     },
     {
       "id": "radio.wifi-profiles.toggle-auto",
       "readOnly": false,
-      "summary": "Toggle or set auto/manual connectionMode on a saved WLAN profile"
+      "summary": "Toggle or set auto/manual connectionMode on a saved WLAN profile",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Modifies live WLAN profile configuration or Windows SoftAP hosted network state."
     },
     {
       "id": "radio.wifi-hosted.start",
       "readOnly": false,
-      "summary": "Initialize and start the Windows Wireless Hosted Network (SoftAP)"
+      "summary": "Initialize and start the Windows Wireless Hosted Network (SoftAP)",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Modifies live WLAN profile configuration or Windows SoftAP hosted network state."
     },
     {
       "id": "radio.wifi-hosted.stop",
       "readOnly": false,
-      "summary": "Stop the Windows Wireless Hosted Network (SoftAP)"
+      "summary": "Stop the Windows Wireless Hosted Network (SoftAP)",
+      "target_mode": "live-host",
+      "is_mutating": true,
+      "offline_args": [],
+      "supported_os": [
+        "windows"
+      ],
+      "requires_elevation_live": true,
+      "unavailable_reason_offline": "Modifies live WLAN profile configuration or Windows SoftAP hosted network state."
     }
   ]
 }
