@@ -14,7 +14,7 @@ Ready-to-submit **WinGet** & **Homebrew** manifests live in [`packaging/`](packa
 1. **`net2rust-win32`** (**WinSafe `0.0.29`**) — Native zero-GPU Win32 Common Controls console (`LVS_OWNERDATA` virtual grid, ComCtl v6, Per-Monitor DPI v2).
 2. **`net2rust-iced`** (**Iced `0.14`**) — Cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback).
 3. **`net2rust`** — Unified CLI exposing all 55 subcommands, `--offline` fixture/PCAP/PCAPNG/ETL playback, `GuapQuery` filter/sort, and `guap-export` Merkle custody reports.
-4. **`net2rust-mcp`** — Policy-gated JSON-RPC 2.0 (`2024-11-05`) `stdio` MCP server exposing **68 tools** (**55** read-only `TableProvider`s + **13** mutating `ActionCommand`s).
+4. **`net2rust-mcp`** — Policy-gated JSON-RPC 2.0 (`2024-11-05`) `stdio` MCP server exposing **68 tools** (**55** read-only `TableProvider`s + **13** mutating `ActionCommand`s), enforcing `-32003` policy gates ahead of `-32602` JSON Schema validation, advertising `capabilities.experimental.guapRollback = true`, and wiring **9** compensating `guap/rollback` handlers (**4** irreversible actions fail closed) with `--rollback-dir <PATH>` persistence.
 
 ---
 
@@ -139,6 +139,7 @@ net2rust/
 
 - Live OS/ETW/hardware APIs degrade gracefully with structured `NetError` variants (`PermissionDenied`, `DriverUnavailable`, `HardwareNotFound`, `NetworkUnavailable`) when Administrator elevation, optional `wpcap.dll`, Windows Location permission, or Wi-Fi/Bluetooth radios are absent.
 - Pass `--offline`, `--fixture-dir <PATH>`, `--pcap <PATH>`, `--etl <PATH>`, or `--scenario <NAME>` to run deterministically with zero live hardware or network access.
+- **`guap/rollback` & Schema Validation (`net2rust-mcp`)**: `net2rust-mcp` evaluates `-32003` policy gates (`ReadOnlyOnly`, `DryRunOnly`, `confirm_destructive`) **before** `-32602` JSON Schema validation, advertises `capabilities.experimental.guapRollback = true` during `initialize`, and accepts `--rollback-dir <PATH>` to persist `*.rollback.json` receipts. Nine mutating actions implement compensating `ActionCommand::rollback()` (`osint.set-dns.apply`, `osint.net-profiles.connect`, `osint.net-profiles.disconnect`, `radio.wifi-profiles.set-order`, `radio.wifi-profiles.toggle-auto`, `radio.wifi-hosted.start`, `radio.wifi-hosted.stop`, `sockets.routes.add`, `sockets.routes.delete`); the 4 irreversible actions (`radio.wifi-profiles.delete`, `sockets.ports.close`, `lan.openfiles.close`, `lan.wol.send`) emit `restorable: false` snapshots and fail closed with `-32602`.
 
 ## R4 Scope & Exclusions
 
@@ -169,6 +170,7 @@ net2rust gui             # Native Win32 virtual list GUI (net2rust-win32)
 net2rust gui --iced      # Cross-platform Iced 0.14 GUI (net2rust-iced)
 net2rust mcp --tools     # Print all 68 MCP tool schemas (55 read-only + 13 mutating)
 net2rust-mcp             # Start ReadOnlyOnly JSON-RPC 2.0 stdio server (see mcp.json)
+net2rust-mcp --offline --allow-mutating --rollback-dir ./rollbacks  # Standalone MCP with persisted RollbackSnapshots
 ```
 
 ---

@@ -20,7 +20,7 @@ The workspace is organized into 11 modular crates under `crates/`:
 ## Development Workflow
 
 1. Fork and clone the repository alongside `guap-kit` (`../guap-kit`).
-2. Ensure you have Rust `1.88+` installed (`rustup update stable`).
+2. Ensure you have Rust `1.89+` installed (`rustup update stable`).
 3. Run checks, formatting, linter, and tests:
    ```powershell
    cargo fmt --all -- --check

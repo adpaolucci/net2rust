@@ -8,6 +8,7 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4 >` Git tags; Cargo SemV
 ## [Unreleased]
 
 ### Added & Changed
+- **Compensating `guap/rollback`, Live Route Snapshots & `--rollback-dir <PATH>`**: Implemented `ActionCommand::rollback()` across **9 restorable** mutating actions (`osint.set-dns.apply`, `osint.net-profiles.connect`, `osint.net-profiles.disconnect`, `radio.wifi-profiles.set-order`, `radio.wifi-profiles.toggle-auto`, `radio.wifi-hosted.start`, `radio.wifi-hosted.stop`, `sockets.routes.add`, `sockets.routes.delete`), while the **4 irreversible** actions (`radio.wifi-profiles.delete`, `sockets.ports.close`, `lan.openfiles.close`, `lan.wol.send`) emit `restorable: false` snapshots. Added `--rollback-dir <PATH>` on `net2rust-mcp` (persisting `RollbackSnapshot` JSON receipts with `0700` permissions on Unix), live route pre-change snapshots, `capabilities.experimental.guapRollback = true`, and `-32003` policy precedence before `-32602` JSON Schema validation.
 - **Automated Security Scanning & Policy G10 Releases**: Added `.github/workflows/codeql.yml` (CodeQL static analysis for Rust and GitHub Actions), enforced `cargo-deny` (`advisories bans licenses sources`), standardized workspace MSRV to Rust `1.89`, migrated `metadata.json` to unified v2 schema (`68` MCP tools), and aligned `.github/workflows/release.yml` to Policy G10 (`YYYY.MM.DD-<h4 >`) tags with protected `release-approval` environments.
 
 ## [0.1.0] - 2026-11-23
